@@ -37,6 +37,73 @@ import { IDENTITY_DEFAULTS, cx, useDomIdentity, useNodeRef } from './nodeUtils.j
 
 const money = (n) => `$${Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: Number.isInteger(Number(n)) ? 0 : 2, maximumFractionDigits: 2 })}`;
 
+function SponsorPicker({
+  domId, options, slug, selectedLabel, query, open, defaultName, onQuery, onOpen, onClose, onPick, onClear,
+}) {
+  const q = query.trim().toLowerCase();
+  const filtered = options.filter((row) => {
+    if (!q) return true;
+    return row.name.toLowerCase().includes(q)
+      || (row.city || '').toLowerCase().includes(q)
+      || row.slug.toLowerCase().includes(q);
+  }).slice(0, 20);
+  const hint = slug
+    ? 'This organization will be your Home Org.'
+    : (defaultName
+      ? `Leave this blank and your Home Org will be ${defaultName}.`
+      : 'Leave this blank to join without a sponsor organization.');
+  return (
+    <div className="form-field bx-sponsor">
+      <label htmlFor={`${domId}-sponsor`}>Sponsor organization (optional)</label>
+      <div className="bx-sponsor__control">
+        <div className="bx-sponsor__row">
+          <input
+            id={`${domId}-sponsor`}
+            role="combobox"
+            aria-expanded={open}
+            aria-autocomplete="list"
+            aria-controls={`${domId}-sponsor-list`}
+            autoComplete="off"
+            placeholder="Type to search"
+            value={open ? query : selectedLabel}
+            onFocus={() => onOpen()}
+            onChange={(e) => onQuery(e.target.value)}
+            onBlur={() => { window.setTimeout(onClose, 150); }}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') { onClose(); return; }
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                if (filtered[0]) onPick(filtered[0].slug);
+              }
+            }}
+          />
+          {slug && (
+            <button type="button" className="bx-sponsor__clear" onClick={onClear}>Clear</button>
+          )}
+        </div>
+        {open && (
+          <ul id={`${domId}-sponsor-list`} className="bx-sponsor__list" role="listbox">
+          {filtered.map((row) => (
+            <li key={row.slug} role="option">
+              <button
+                type="button"
+                className="bx-sponsor__option"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => onPick(row.slug)}
+              >
+                {row.name}{row.city ? ` — ${row.city}` : ''}
+              </button>
+            </li>
+          ))}
+          {filtered.length === 0 && <li className="bx-sponsor__empty">No matching sponsors</li>}
+          </ul>
+        )}
+      </div>
+      <p className="form-note bx-sponsor__hint">{hint}</p>
+    </div>
+  );
+}
+
 /** "50,100*,250" -> [{value:50},{value:100,popular:true},{value:250}] */
 function parseAmounts(spec) {
   return String(spec || '')
@@ -112,6 +179,11 @@ export default function GiveWidgetBlock({
   const [error, setError] = useState('');
   const [done, setDone] = useState(false);
   const [partnerAttr, setPartnerAttr] = useState(null);
+  const [sponsorPicker, setSponsorPicker] = useState({ enabled: false, defaultName: null, rows: [] });
+  const [sponsorSlug, setSponsorSlug] = useState('');
+  const [sponsorTouched, setSponsorTouched] = useState(false);
+  const [sponsorQuery, setSponsorQuery] = useState('');
+  const [sponsorOpen, setSponsorOpen] = useState(false);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -122,7 +194,11 @@ export default function GiveWidgetBlock({
     api.get('/partners/public/resolve', { params: { partner, code } })
       .then(({ data }) => {
         if (cancelled || !data?.enabled || !data?.found) return;
-        const fields = { name: data.name, default_tier_slug: data.default_tier_slug || null };
+        const fields = {
+          name: data.name,
+          slug: data.slug || '',
+          default_tier_slug: data.default_tier_slug || null,
+        };
         if (partner) fields.partner = partner;
         if (code) fields.code = code;
         setPartnerAttr(fields);
@@ -130,6 +206,33 @@ export default function GiveWidgetBlock({
       .catch(() => {});
     return () => { cancelled = true; };
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    api.get('/partners/public/options')
+      .then(({ data }) => {
+        if (cancelled || !data?.enabled) return;
+        setSponsorPicker({
+          enabled: true,
+          defaultName: data.default_name || null,
+          rows: Array.isArray(data.rows) ? data.rows : [],
+        });
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    if (!sponsorPicker.enabled || sponsorTouched || sponsorSlug) return;
+    if (partnerAttr?.slug) {
+      setSponsorSlug(partnerAttr.slug);
+      return;
+    }
+    if (partnerAttr?.name) {
+      const match = sponsorPicker.rows.find((row) => row.name === partnerAttr.name);
+      if (match) setSponsorSlug(match.slug);
+    }
+  }, [sponsorPicker, sponsorTouched, sponsorSlug, partnerAttr]);
 
   // Switching tab re-picks that tab's first preset, so the selection can
   // never point at a price/tier the new tab doesn't offer.
@@ -203,6 +306,11 @@ export default function GiveWidgetBlock({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tiers, tiersLoaded]);
 
+  const sponsorRow = sponsorPicker.rows.find((row) => row.slug === sponsorSlug);
+  const sponsorLabel = sponsorRow
+    ? (sponsorRow.city ? `${sponsorRow.name} — ${sponsorRow.city}` : sponsorRow.name)
+    : (partnerAttr?.slug && partnerAttr.slug === sponsorSlug ? (partnerAttr.name || '') : '');
+
   const effectiveAmount = (!isMembership && custom) ? Number(custom) : amount;
   const feeAmount = (!isMembership && fee.available && effectiveAmount > 0)
     ? Math.round((effectiveAmount * (fee.percent / 100) + fee.fixed) * 100) / 100
@@ -212,6 +320,7 @@ export default function GiveWidgetBlock({
     event.preventDefault();
     setError('');
     if (!effectiveAmount || effectiveAmount <= 0) return setError('Choose or enter an amount.');
+    setSponsorOpen(false);
     setStep(2);
   }
 
@@ -228,6 +337,7 @@ export default function GiveWidgetBlock({
         frequency,
         ...(partnerAttr?.partner ? { partner: partnerAttr.partner } : {}),
         ...(partnerAttr?.code ? { code: partnerAttr.code } : {}),
+        ...(sponsorPicker.enabled ? { sponsor: sponsorSlug || '' } : {}),
       });
       return;
     }
@@ -288,7 +398,7 @@ export default function GiveWidgetBlock({
     <div ref={ref} id={domId} className={cx('donate-panel', customClass)}>
       {heading && <h3 className="donate-panel__heading">{heading}</h3>}
       {blurb && <p className="donate-panel__blurb">{blurb}</p>}
-      {partnerAttr?.name && <p className="form-note">Kingdom Partner: {partnerAttr.name}</p>}
+      {!sponsorPicker.enabled && partnerAttr?.name && <p className="form-note">Kingdom Partner: {partnerAttr.name}</p>}
 
       {done ? (
         <div className="form-note">{thankYouText}</div>
@@ -375,6 +485,23 @@ export default function GiveWidgetBlock({
                 </div>
               )}
 
+              {isMembership && sponsorPicker.enabled && (
+                <SponsorPicker
+                  domId={domId}
+                  options={sponsorPicker.rows}
+                  slug={sponsorSlug}
+                  selectedLabel={sponsorLabel}
+                  query={sponsorQuery}
+                  open={sponsorOpen}
+                  defaultName={sponsorPicker.defaultName}
+                  onQuery={(value) => { setSponsorQuery(value); setSponsorOpen(true); }}
+                  onOpen={() => { setSponsorQuery(''); setSponsorOpen(true); }}
+                  onClose={() => setSponsorOpen(false)}
+                  onPick={(next) => { setSponsorTouched(true); setSponsorSlug(next); setSponsorOpen(false); }}
+                  onClear={() => { setSponsorTouched(true); setSponsorSlug(''); setSponsorOpen(false); }}
+                />
+              )}
+
               {impact && <p className="impact-hint"><strong>Your impact: </strong><span>{impact}</span></p>}
 
               {!isMembership && coverFeesOption && (
@@ -423,10 +550,27 @@ export default function GiveWidgetBlock({
                 <input id={`${domId}-email`} type="email" required value={donor.email} onChange={(e) => setDonor({ ...donor, email: e.target.value })} />
               </div>
 
+              {isMembership && sponsorPicker.enabled && (
+                <SponsorPicker
+                  domId={`${domId}-details`}
+                  options={sponsorPicker.rows}
+                  slug={sponsorSlug}
+                  selectedLabel={sponsorLabel}
+                  query={sponsorQuery}
+                  open={sponsorOpen}
+                  defaultName={sponsorPicker.defaultName}
+                  onQuery={(value) => { setSponsorQuery(value); setSponsorOpen(true); }}
+                  onOpen={() => { setSponsorQuery(''); setSponsorOpen(true); }}
+                  onClose={() => setSponsorOpen(false)}
+                  onPick={(next) => { setSponsorTouched(true); setSponsorSlug(next); setSponsorOpen(false); }}
+                  onClear={() => { setSponsorTouched(true); setSponsorSlug(''); setSponsorOpen(false); }}
+                />
+              )}
+
               {error && <div className="form-error">{error}</div>}
 
               <div className="donate-nav-btns">
-                <button type="button" className="btn btn--outline-dark" onClick={() => { setStep(1); setError(''); }}>← Back</button>
+                <button type="button" className="btn btn--outline-dark" onClick={() => { setStep(1); setError(''); setSponsorOpen(false); }}>← Back</button>
                 <button type="submit" className="btn btn--gold" disabled={busy || editing}>
                   {busy ? 'Starting…' : 'Continue'}
                 </button>

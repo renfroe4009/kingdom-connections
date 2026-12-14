@@ -10,8 +10,9 @@
 //   node scripts/migrate.js
 // =============================================================================
 const foundation = require('./001_home_org_foundation');
+const sponsorDirectory = require('./002_sponsor_directory');
 
-const MIGRATIONS = [foundation];
+const MIGRATIONS = [foundation, sponsorDirectory];
 
 async function ensureMigrationsTable(db) {
   await db.query(

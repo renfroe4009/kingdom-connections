@@ -1003,10 +1003,16 @@ async function completeMembershipACH({ cfg, d, achFields }) {
   const { ensureConstituentTag, notifyMembershipEvent } = require('../services/constituents');
   await ensureConstituentTag(contactId, 'Member');
   await notifyMembershipEvent('membership.started', contactId, { tierName: tier.name, amount });
-  if (d.partner || d.code) {
+  const hasSponsor = d && Object.prototype.hasOwnProperty.call(d, 'sponsor');
+  if (d.partner || d.code || hasSponsor) {
     try {
       const { attributeSignup } = require('../services/homeOrg');
-      await attributeSignup({ contactId, partner: d.partner, code: d.code });
+      await attributeSignup({
+        contactId,
+        partner: d.partner,
+        code: d.code,
+        ...(hasSponsor ? { sponsor: d.sponsor } : {}),
+      });
     } catch (_err) { /* attribution must not fail a captured membership */ }
   }
   return { ok: true, subscriptionId: result.subscriptionId, status: result.status };

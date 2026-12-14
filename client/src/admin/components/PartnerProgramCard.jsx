@@ -1,7 +1,14 @@
 import { useEffect, useState } from 'react';
 import api from '../../api/client.js';
+import MediaPickerModal from '../../components/MediaPickerModal.jsx';
 import { toast } from '../../components/Toast.jsx';
 import { parseApiError } from '../../utils/apiError.js';
+
+const API_ORIGIN = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+function resolveLogoUrl(url) {
+  if (!url || /^https?:\/\//.test(url)) return url;
+  return `${API_ORIGIN}${url}`;
+}
 
 const STATUSES = ['invited', 'active', 'paused', 'ended'];
 
@@ -30,10 +37,15 @@ export default function PartnerProgramCard({ organizationId, canWrite }) {
     payment_method_note: '',
     slug: '',
     signup_code: '',
+    is_public: false,
+    public_description: '',
+    logo_url: '',
+    is_default_home_org: false,
   });
   const [linkForm, setLinkForm] = useState({ label: '', code: '' });
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
+  const [showLogo, setShowLogo] = useState(false);
 
   function apply(data) {
     setProfile(data.profile);
@@ -52,6 +64,10 @@ export default function PartnerProgramCard({ organizationId, canWrite }) {
         payment_method_note: p.payment_method_note || '',
         slug: p.slug || '',
         signup_code: p.signup_code || '',
+        is_public: p.is_public === 1 || p.is_public === true,
+        public_description: p.public_description || '',
+        logo_url: p.logo_url || '',
+        is_default_home_org: p.is_default_home_org === 1 || p.is_default_home_org === true,
       });
     }
   }
@@ -76,6 +92,10 @@ export default function PartnerProgramCard({ organizationId, canWrite }) {
       agreement_signed_at: form.agreement_signed_at || null,
       w9_received_at: form.w9_received_at || null,
       payment_method_note: form.payment_method_note || null,
+      is_public: !!form.is_public,
+      public_description: form.public_description || null,
+      logo_url: form.logo_url || null,
+      is_default_home_org: !!form.is_default_home_org,
     };
     if (form.slug) payload.slug = form.slug;
     if (form.signup_code) payload.signup_code = form.signup_code;
@@ -185,7 +205,50 @@ export default function PartnerProgramCard({ organizationId, canWrite }) {
               <label className="form-label small">Payment method note</label>
               <input className="form-control form-control-sm" value={form.payment_method_note} placeholder='Check or "Paid outside the app"' onChange={(e) => setForm({ ...form, payment_method_note: e.target.value })} />
             </div>
+            <div className="col-12"><hr className="my-1" /></div>
             <div className="col-12">
+              <div className="small text-muted text-uppercase fw-bold">Sponsors directory</div>
+            </div>
+            <div className="col-md-4 d-flex align-items-end">
+              <div className="form-check mb-1">
+                <input id="partnerPublic" type="checkbox" className="form-check-input" checked={form.is_public} onChange={(e) => setForm({ ...form, is_public: e.target.checked })} />
+                <label className="form-check-label small" htmlFor="partnerPublic">Show on the public Sponsors page</label>
+              </div>
+            </div>
+            <div className="col-md-8 d-flex align-items-end">
+              <div className="form-check mb-1">
+                <input id="defaultHomeOrg" type="checkbox" className="form-check-input" checked={form.is_default_home_org} onChange={(e) => setForm({ ...form, is_default_home_org: e.target.checked })} />
+                <label className="form-check-label small" htmlFor="defaultHomeOrg">Default Home Org</label>
+              </div>
+            </div>
+            <div className="col-12">
+              <p className="small text-muted mb-0">
+                Members who join and do not choose a sponsor get the default Home Org. Mark the Kingdom Connections partner here. Saving this does not create an organization. Only one partner can be the default, and public signup uses it only while its status is active.
+                {form.is_default_home_org && form.status !== 'active' ? ' This partner is not active, so signup will not use it yet.' : ''}
+              </p>
+            </div>
+            <div className="col-md-6">
+              <label className="form-label small">Short description</label>
+              <textarea className="form-control form-control-sm" rows={3} maxLength={500} value={form.public_description} onChange={(e) => setForm({ ...form, public_description: e.target.value })} />
+            </div>
+            <div className="col-md-6">
+              <label className="form-label small">Logo</label>
+              {form.logo_url && (
+                <div className="mb-2 rounded border bg-white p-2" style={{ maxWidth: 180 }}>
+                  <img src={resolveLogoUrl(form.logo_url)} alt="" style={{ display: 'block', width: '100%', height: 'auto' }} />
+                </div>
+              )}
+              <div className="d-flex gap-2 mb-1">
+                <button type="button" className="btn btn-outline-secondary btn-sm" onClick={() => setShowLogo(true)}>Choose from Library</button>
+                {form.logo_url && (
+                  <button type="button" className="btn btn-outline-danger btn-sm" onClick={() => setForm({ ...form, logo_url: '' })}>Remove</button>
+                )}
+              </div>
+              <input className="form-control form-control-sm" value={form.logo_url} placeholder="Or paste an image URL" onChange={(e) => setForm({ ...form, logo_url: e.target.value })} />
+              <MediaPickerModal show={showLogo} onClose={() => setShowLogo(false)} onSelect={(file) => setForm((prev) => ({ ...prev, logo_url: file.file_url || '' }))} />
+            </div>
+            <div className="col-12">
+              <p className="small text-muted mb-1">City on the directory comes from this organization’s City field (Edit → City).</p>
               <button className="btn btn-sm btn-primary" disabled={busy} type="submit">
                 {busy ? 'Saving…' : (profile ? 'Save partner profile' : 'Make Kingdom Partner')}
               </button>
@@ -197,6 +260,9 @@ export default function PartnerProgramCard({ organizationId, canWrite }) {
             <dt className="col-4">Status</dt><dd className="col-8">{profile.status}</dd>
             <dt className="col-4">Slug</dt><dd className="col-8">{profile.slug}</dd>
             <dt className="col-4">Code</dt><dd className="col-8">{profile.signup_code}</dd>
+            <dt className="col-4">Sponsors page</dt><dd className="col-8">{profile.is_public ? 'Public' : 'Hidden'}</dd>
+            <dt className="col-4">Default Home Org</dt><dd className="col-8">{profile.is_default_home_org ? 'Yes' : 'No'}</dd>
+            {profile.public_description ? <><dt className="col-4">Description</dt><dd className="col-8">{profile.public_description}</dd></> : null}
           </dl>
         )}
         {profile && joinPath && (

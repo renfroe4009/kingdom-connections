@@ -24,6 +24,9 @@ function signupExtras(signup) {
   const extra = {};
   if (signup?.partner) extra.partner = signup.partner;
   if (signup?.code) extra.code = signup.code;
+  if (signup && Object.prototype.hasOwnProperty.call(signup, 'sponsor')) {
+    extra.sponsor = signup.sponsor == null ? '' : String(signup.sponsor);
+  }
   return extra;
 }
 

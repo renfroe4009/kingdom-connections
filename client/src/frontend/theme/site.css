@@ -586,3 +586,58 @@
   align-items: center;
   gap: 8px;
 }
+
+/* Sponsor picker on the Give widget, and the public Sponsors directory block. */
+.bx-sponsor { margin-top: 0.75rem; }
+.bx-sponsor__control { position: relative; }
+.bx-sponsor__row { display: flex; gap: 0.5rem; align-items: center; }
+.bx-sponsor__row input { flex: 1; min-width: 0; }
+.bx-sponsor__clear {
+  border: 1px solid var(--bx-border, #d0d5dd);
+  background: #fff;
+  border-radius: 8px;
+  padding: 0.45rem 0.7rem;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+}
+.bx-sponsor__list {
+  position: absolute;
+  z-index: 30;
+  left: 0;
+  right: 0;
+  top: calc(100% + 4px);
+  margin: 0;
+  padding: 0.25rem 0;
+  list-style: none;
+  background: #fff;
+  color: #1a1f2e;
+  border: 1px solid var(--bx-border, #d0d5dd);
+  border-radius: 8px;
+  max-height: 220px;
+  overflow: auto;
+  box-shadow: 0 8px 24px rgba(16, 24, 40, 0.12);
+}
+.bx-sponsor__option, .bx-sponsor__empty {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  padding: 0.5rem 0.75rem;
+  font: inherit;
+  color: inherit;
+}
+.bx-sponsor__option { cursor: pointer; }
+.bx-sponsor__option:hover, .bx-sponsor__option:focus { background: #f4f6f8; }
+.bx-sponsor__empty { color: #667085; }
+.bx-sponsor__hint { margin-top: 0.35rem; }
+.bx-sponsors { display: flex; flex-direction: column; gap: 1rem; }
+.bx-sponsors__search { max-width: 28rem; }
+.bx-sponsors__text {
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.bx-sponsors__join { margin-top: auto; align-self: flex-start; text-decoration: none; }

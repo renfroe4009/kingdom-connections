@@ -27,6 +27,7 @@ import ProductDetail from './ProductDetail.jsx';
 import DonationBlock from './DonationBlock.jsx';
 import MembershipBlock from './MembershipBlock.jsx';
 import GiveWidgetBlock from './GiveWidgetBlock.jsx';
+import SponsorsDirectoryBlock from './SponsorsDirectoryBlock.jsx';
 import EventListBlock from './EventListBlock.jsx';
 import CourseCatalogBlock from './CourseCatalogBlock.jsx';
 import { ContactDetails, MapBlock } from './ContactSection.jsx';
@@ -57,6 +58,7 @@ export const NODES = {
   DonationBlock,
   MembershipBlock,
   GiveWidgetBlock,
+  SponsorsDirectoryBlock,
   EventListBlock,
   CourseCatalogBlock,
   ContactDetails,
@@ -89,6 +91,7 @@ export {
   DonationBlock,
   MembershipBlock,
   GiveWidgetBlock,
+  SponsorsDirectoryBlock,
   EventListBlock,
   CourseCatalogBlock,
   ContactDetails,
@@ -164,6 +167,7 @@ export const TOOLBOX = [
       { key: 'DonationBlock', label: 'Donation / Payment', icon: 'fa-solid fa-hand-holding-dollar', element: <Element is={DonationBlock} /> },
       { key: 'MembershipBlock', label: 'Membership', icon: 'fa-solid fa-id-card', element: <Element is={MembershipBlock} /> },
       { key: 'GiveWidgetBlock', label: 'Give Widget', icon: 'fa-solid fa-hand-holding-heart', element: <Element is={GiveWidgetBlock} /> },
+      { key: 'SponsorsDirectoryBlock', label: 'Sponsors', icon: 'fa-solid fa-handshake', element: <Element is={SponsorsDirectoryBlock} /> },
       { key: 'EventListBlock', label: 'Event Listing', icon: 'fa-solid fa-calendar-days', element: <Element is={EventListBlock} /> },
       { key: 'CourseCatalogBlock', label: 'Course Catalog', icon: 'fa-solid fa-graduation-cap', element: <Element is={CourseCatalogBlock} /> },
       { key: 'ContactDetails', label: 'Contact Details', icon: 'fa-solid fa-address-card', element: <Element is={ContactDetails} /> },

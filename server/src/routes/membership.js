@@ -21,9 +21,15 @@ const { membershipTerms } = require('../services/membershipTerms');
 const homeOrg = require('../services/homeOrg');
 
 async function attributeSignupIfPresent(contactId, body) {
-  if (!body?.partner && !body?.code) return;
+  const hasSponsor = !!body && Object.prototype.hasOwnProperty.call(body, 'sponsor');
+  if (!body?.partner && !body?.code && !hasSponsor) return;
   try {
-    await homeOrg.attributeSignup({ contactId, partner: body.partner, code: body.code });
+    await homeOrg.attributeSignup({
+      contactId,
+      partner: body.partner,
+      code: body.code,
+      ...(hasSponsor ? { sponsor: body.sponsor } : {}),
+    });
   } catch (_err) { /* attribution must not fail a captured signup */ }
 }
 
@@ -97,6 +103,11 @@ router.post('/public/signup-intent', async (req, res, next) => {
     const intentPayload = { tier_slug: body.tier_slug, donor, frequency: membershipTerms(body.frequency).frequency };
     if (body.partner) intentPayload.partner = String(body.partner).slice(0, 80);
     if (body.code) intentPayload.code = String(body.code).slice(0, 32);
+    if (Object.prototype.hasOwnProperty.call(body, 'sponsor')) {
+      intentPayload.sponsor = body.sponsor == null || typeof body.sponsor === 'object'
+        ? ''
+        : String(body.sponsor).slice(0, 80);
+    }
     const [ins] = await db.query(
       `INSERT INTO payment_intents (kind, surface, payload, expires_at)
        VALUES ('vault', 'membership', CAST(:payload AS JSON), DATE_ADD(NOW(), INTERVAL 30 MINUTE))`,

@@ -33,6 +33,10 @@ const profileSchema = z.object({
   agreement_signed_at: dateOnly,
   w9_received_at: dateOnly,
   payment_method_note: z.string().max(255).nullable().optional(),
+  is_public: z.boolean().optional(),
+  public_description: z.string().max(500).nullable().optional(),
+  logo_url: z.string().max(500).nullable().optional(),
+  is_default_home_org: z.boolean().optional(),
 });
 
 const linkSchema = z.object({
@@ -100,8 +104,32 @@ router.get('/public/resolve', resolveLimiter, async (req, res, next) => {
       enabled: true,
       found: true,
       name: resolved.name,
+      slug: resolved.slug || null,
       default_tier_slug: resolved.defaultTierSlug || null,
     });
+  } catch (err) { next(err); }
+});
+
+router.get('/public/options', resolveLimiter, async (req, res, next) => {
+  try {
+    if (!(await homeOrg.homeOrgReady())) {
+      return res.json({ enabled: false, default_name: null, rows: [] });
+    }
+    const q = req.query.q ? String(req.query.q) : '';
+    const [rows, defaultOrg] = await Promise.all([
+      homeOrg.listPublicSponsorOptions({ q }),
+      homeOrg.findDefaultHomeOrg(),
+    ]);
+    res.json({ enabled: true, default_name: defaultOrg?.name || null, rows });
+  } catch (err) { next(err); }
+});
+
+router.get('/public/directory', resolveLimiter, async (req, res, next) => {
+  try {
+    if (!(await homeOrg.homeOrgReady())) return res.json({ enabled: false, rows: [] });
+    const q = req.query.q ? String(req.query.q) : '';
+    const rows = await homeOrg.listPublicSponsors({ q });
+    res.json({ enabled: true, rows });
   } catch (err) { next(err); }
 });
 

@@ -385,7 +385,7 @@ CREATE TABLE `contacts` (
   `google_drive_folder_id` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT 'Google Shared Drive folder ID linked to this contact',
   `home_org_id` int unsigned DEFAULT NULL COMMENT 'Kingdom Partner Home Org. NULL means Kingdom Direct. Not the billing org.',
   `home_org_set_at` datetime DEFAULT NULL,
-  `home_org_source` enum('signup_link','code','admin','import','migration','self_select') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `home_org_source` enum('signup_link','code','admin','import','migration','self_select','default_org') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   PRIMARY KEY (`id`),
   KEY `idx_contacts_org` (`organization_id`),
   KEY `idx_contacts_owner` (`owner_id`),
@@ -2396,12 +2396,18 @@ CREATE TABLE `partner_profiles` (
   `agreement_signed_at` date DEFAULT NULL,
   `w9_received_at` date DEFAULT NULL,
   `payment_method_note` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `is_public` tinyint(1) NOT NULL DEFAULT '0',
+  `public_description` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `logo_url` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `is_default_home_org` tinyint(1) NOT NULL DEFAULT '0',
   `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`organization_id`),
   UNIQUE KEY `uq_partner_profiles_slug` (`slug`),
   UNIQUE KEY `uq_partner_profiles_signup_code` (`signup_code`),
   KEY `idx_partner_profiles_status` (`status`),
+  KEY `idx_partner_profiles_public` (`is_public`,`status`),
+  KEY `idx_partner_profiles_default_home` (`is_default_home_org`),
   KEY `idx_partner_profiles_primary_contact` (`primary_contact_id`),
   CONSTRAINT `fk_partner_profiles_org` FOREIGN KEY (`organization_id`) REFERENCES `organizations` (`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_partner_profiles_contact` FOREIGN KEY (`primary_contact_id`) REFERENCES `contacts` (`id`) ON DELETE SET NULL
@@ -2416,7 +2422,7 @@ CREATE TABLE `home_org_history` (
   `from_org_id` int unsigned DEFAULT NULL,
   `to_org_id` int unsigned DEFAULT NULL,
   `changed_by` int unsigned DEFAULT NULL,
-  `source` enum('signup_link','code','admin','import','migration','self_select') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `source` enum('signup_link','code','admin','import','migration','self_select','default_org') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
   `reason` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `changed_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
@@ -2439,7 +2445,7 @@ CREATE TABLE `schema_migrations` (
   UNIQUE KEY `uq_schema_migrations_name` (`name`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
-INSERT INTO `schema_migrations` (`name`) VALUES ('001_home_org_foundation');
+INSERT INTO `schema_migrations` (`name`) VALUES ('001_home_org_foundation'), ('002_sponsor_directory');
 
 /*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;
 

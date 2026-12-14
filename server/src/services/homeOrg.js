@@ -13,7 +13,7 @@ const { logActivity } = require('./activity');
 const FLAG_KEY = 'feature.home_org';
 const KINGDOM_DIRECT = 'Kingdom Direct';
 const PARTNER_TAG_PREFIX = 'Partner: ';
-const SOURCES = ['signup_link', 'code', 'admin', 'import', 'migration', 'self_select'];
+const SOURCES = ['signup_link', 'code', 'admin', 'import', 'migration', 'self_select', 'default_org'];
 const ASSIGNABLE_STATUSES = new Set(['active', 'paused']);
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const BANK_KEY = /routing|account[_\s-]?number|aba|iban|swift|bank[_\s-]?account|acct/i;
@@ -67,11 +67,15 @@ async function homeOrgReady() {
   let value = false;
   try {
     if (await isHomeOrgEnabled()) {
-      const [[col]] = await db.query(
+      const [[contactCol]] = await db.query(
         `SELECT 1 AS ok FROM information_schema.COLUMNS
           WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'contacts' AND COLUMN_NAME = 'home_org_id'`
       );
-      value = !!col;
+      const [[directoryCol]] = await db.query(
+        `SELECT 1 AS ok FROM information_schema.COLUMNS
+          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'partner_profiles' AND COLUMN_NAME = 'is_public'`
+      );
+      value = !!contactCol && !!directoryCol;
     }
   } catch (_err) {
     value = false;
@@ -430,6 +434,7 @@ async function resolveSignupRef({ partner, code }) {
         ok: true,
         organizationId: profile.organization_id,
         name: profile.name,
+        slug: profile.slug,
         source: 'signup_link',
         linkId: link.id,
         defaultTierSlug: link.default_tier_slug || null,
@@ -446,6 +451,7 @@ async function resolveSignupRef({ partner, code }) {
       ok: true,
       organizationId: link.organization_id,
       name: link.name,
+      slug: link.slug,
       source: 'code',
       linkId: link.id,
       defaultTierSlug: link.default_tier_slug || null,
@@ -460,19 +466,24 @@ async function resolveSignupRef({ partner, code }) {
     ok: true,
     organizationId: profile.organization_id,
     name: profile.name,
+    slug: profile.slug,
     source: 'code',
     linkId: fallback.id,
     defaultTierSlug: fallback.default_tier_slug || null,
   };
 }
 
-async function attributeSignup({ contactId, partner, code, userId = null }) {
-  const partnerRef = partner != null ? String(partner).trim() : '';
-  const codeRef = code != null ? String(code).trim() : '';
-  if (!partnerRef && !codeRef) return { applied: false, reason: 'absent' };
-  if (!(await homeOrgReady())) return { applied: false, reason: 'disabled' };
-  const resolved = await resolveSignupRef({ partner: partnerRef, code: codeRef });
-  if (!resolved.ok) return { applied: false, reason: resolved.reason };
+function signupResult(assigned, source) {
+  return {
+    applied: !!assigned.changed,
+    reason: assigned.skipped || (assigned.changed ? 'set' : 'already_set'),
+    organizationId: assigned.organizationId,
+    homeOrgId: assigned.changed ? assigned.toOrgId : assigned.homeOrgId,
+    source,
+  };
+}
+
+async function applyResolvedSignup({ contactId, resolved, userId }) {
   const assigned = await assignHomeOrg({
     contactId,
     homeOrgId: resolved.organizationId,
@@ -483,13 +494,137 @@ async function attributeSignup({ contactId, partner, code, userId = null }) {
     linkId: resolved.linkId,
     countUse: true,
   });
-  return {
-    applied: !!assigned.changed,
-    reason: assigned.skipped || (assigned.changed ? 'set' : 'already_set'),
-    organizationId: assigned.organizationId,
-    homeOrgId: assigned.changed ? assigned.toOrgId : assigned.homeOrgId,
-    source: resolved.source,
-  };
+  return signupResult(assigned, resolved.source);
+}
+
+async function findDefaultHomeOrg() {
+  const [rows] = await db.query(
+    `SELECT /* default-home-org */ pp.organization_id, pp.status, pp.slug, o.name
+       FROM partner_profiles pp
+       JOIN organizations o ON o.id = pp.organization_id
+      WHERE pp.is_default_home_org = 1
+      ORDER BY pp.organization_id ASC
+      LIMIT 5`,
+    {}
+  );
+  return (rows || []).find((row) => row.status === 'active') || null;
+}
+
+async function applyDefaultHomeOrg({ contactId, userId }) {
+  const org = await findDefaultHomeOrg();
+  if (!org) return { applied: false, reason: 'no_default' };
+  const assigned = await assignHomeOrg({
+    contactId,
+    homeOrgId: org.organization_id,
+    source: 'default_org',
+    reason: 'Signed up without choosing a sponsor',
+    userId,
+    mode: 'if_empty',
+  });
+  return signupResult(assigned, 'default_org');
+}
+
+async function applyChosenSponsor({ contactId, slug, partner, code, userId }) {
+  const profile = await findProfileBySlug(slug);
+  if (!profile) return { applied: false, reason: 'not_found' };
+  if (profile.status !== 'active') return { applied: false, reason: 'inactive' };
+  const partnerRef = partner != null ? String(partner).trim() : '';
+  const codeRef = code != null ? String(code).trim() : '';
+  if (partnerRef || codeRef) {
+    const linked = await resolveSignupRef({ partner: partnerRef, code: codeRef });
+    if (linked.ok && Number(linked.organizationId) === Number(profile.organization_id)) {
+      return applyResolvedSignup({ contactId, resolved: linked, userId });
+    }
+  }
+  const assigned = await assignHomeOrg({
+    contactId,
+    homeOrgId: profile.organization_id,
+    source: 'self_select',
+    reason: 'Chose this sponsor on the join form',
+    userId,
+    mode: 'if_empty',
+  });
+  return signupResult(assigned, 'self_select');
+}
+
+// sponsor === undefined keeps the Phase 1 link/code path.
+// sponsor === '' is an explicit empty picker: use the configured default Home Org.
+// sponsor === '<slug>' is the member's choice and wins over the link.
+async function attributeSignup({ contactId, partner, code, sponsor, userId = null }) {
+  const partnerRef = partner != null ? String(partner).trim() : '';
+  const codeRef = code != null ? String(code).trim() : '';
+  const sponsorSent = sponsor !== undefined;
+  if (!partnerRef && !codeRef && !sponsorSent) return { applied: false, reason: 'absent' };
+  if (!(await homeOrgReady())) return { applied: false, reason: 'disabled' };
+  if (sponsorSent) {
+    const sponsorRef = sponsor == null || typeof sponsor === 'object'
+      ? ''
+      : String(sponsor).trim().slice(0, 80);
+    if (!sponsorRef) return applyDefaultHomeOrg({ contactId, userId });
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(sponsorRef)) {
+      return { applied: false, reason: 'not_found' };
+    }
+    return applyChosenSponsor({ contactId, slug: sponsorRef, partner: partnerRef, code: codeRef, userId });
+  }
+  const resolved = await resolveSignupRef({ partner: partnerRef, code: codeRef });
+  if (!resolved.ok) return { applied: false, reason: resolved.reason };
+  return applyResolvedSignup({ contactId, resolved, userId });
+}
+
+function likeContains(raw) {
+  const text = String(raw || '').trim().slice(0, 80);
+  if (!text) return null;
+  return `%${text.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
+}
+
+async function listPublicSponsorOptions({ q } = {}) {
+  const params = {};
+  let search = '';
+  const like = likeContains(q);
+  if (like) {
+    search = " AND (o.name LIKE :q OR o.city LIKE :q OR pp.slug LIKE :q) ESCAPE '\\\\'";
+    params.q = like;
+  }
+  const [rows] = await db.query(
+    `SELECT /* public-sponsor-options */ o.name, o.city, pp.slug
+       FROM partner_profiles pp
+       JOIN organizations o ON o.id = pp.organization_id
+      WHERE pp.status = 'active'${search}
+      ORDER BY o.name ASC
+      LIMIT 500`,
+    params
+  );
+  return (rows || []).map((row) => ({
+    name: row.name,
+    slug: row.slug,
+    city: row.city || null,
+  }));
+}
+
+async function listPublicSponsors({ q } = {}) {
+  const params = {};
+  let search = '';
+  const like = likeContains(q);
+  if (like) {
+    search = " AND (o.name LIKE :q OR o.city LIKE :q OR pp.public_description LIKE :q) ESCAPE '\\\\'";
+    params.q = like;
+  }
+  const [rows] = await db.query(
+    `SELECT /* public-sponsor-directory */ o.name, o.city, pp.public_description, pp.logo_url, pp.slug
+       FROM partner_profiles pp
+       JOIN organizations o ON o.id = pp.organization_id
+      WHERE pp.status = 'active' AND pp.is_public = 1${search}
+      ORDER BY o.name ASC
+      LIMIT 500`,
+    params
+  );
+  return (rows || []).map((row) => ({
+    name: row.name,
+    city: row.city || null,
+    description: row.public_description || null,
+    logo_url: row.logo_url || null,
+    signup_path: `/join?partner=${encodeURIComponent(row.slug)}`,
+  }));
 }
 
 const DIRECT_LABELS = new Set(['', 'kingdom direct', 'direct', 'none', 'null', '-']);
@@ -579,6 +714,35 @@ function cleanDate(value) {
   return String(value);
 }
 
+function cleanPublicDescription(value) {
+  if (value == null || String(value).trim() === '') return null;
+  const text = String(value).replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim().slice(0, 500);
+  return text || null;
+}
+
+function cleanLogoUrl(value) {
+  if (value == null || String(value).trim() === '') return null;
+  const raw = String(value).trim().slice(0, 500);
+  if (/^\/(?!\/)/.test(raw)) return raw;
+  let parsed;
+  try { parsed = new URL(raw); } catch {
+    throw httpError(400, 'Logo must be an https URL or a path on this site.');
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw httpError(400, 'Logo must be an https URL or a path on this site.');
+  }
+  return raw;
+}
+
+async function clearOtherDefaultHomeOrgs(organizationId) {
+  await db.query(
+    `UPDATE partner_profiles
+        SET is_default_home_org = 0
+      WHERE is_default_home_org = 1 AND organization_id <> :id`,
+    { id: organizationId }
+  );
+}
+
 async function savePartnerProfile({ organizationId, body, userId }) {
   assertNoBankFields(body || {});
   const [[org]] = await db.query(
@@ -598,15 +762,18 @@ async function savePartnerProfile({ organizationId, body, userId }) {
     if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) throw httpError(400, 'Slug must be lowercase letters, numbers, and hyphens');
     if (!/^[A-Za-z0-9-]{4,32}$/.test(signupCode)) throw httpError(400, 'Signup code must be 4-32 letters, numbers, or hyphens');
     const status = body.status || 'invited';
+    const isDefault = body.is_default_home_org ? 1 : 0;
     await db.query(
       `INSERT INTO partner_profiles
          (organization_id, status, slug, signup_code, program_start_date, requires_review,
           primary_contact_id, primary_contact_name, primary_contact_title,
-          agreement_signed_at, w9_received_at, payment_method_note)
+          agreement_signed_at, w9_received_at, payment_method_note,
+          is_public, public_description, logo_url, is_default_home_org)
        VALUES
          (:organizationId, :status, :slug, :signupCode, :programStart, :requiresReview,
           :primaryContactId, :primaryContactName, :primaryContactTitle,
-          :agreementSignedAt, :w9ReceivedAt, :paymentMethodNote)`,
+          :agreementSignedAt, :w9ReceivedAt, :paymentMethodNote,
+          :isPublic, :publicDescription, :logoUrl, :isDefault)`,
       {
         organizationId,
         status,
@@ -620,8 +787,13 @@ async function savePartnerProfile({ organizationId, body, userId }) {
         agreementSignedAt: cleanDate(body.agreement_signed_at),
         w9ReceivedAt: cleanDate(body.w9_received_at),
         paymentMethodNote: body.payment_method_note || null,
+        isPublic: body.is_public ? 1 : 0,
+        publicDescription: cleanPublicDescription(body.public_description),
+        logoUrl: cleanLogoUrl(body.logo_url),
+        isDefault,
       }
     );
+    if (isDefault) await clearOtherDefaultHomeOrgs(organizationId);
     await db.query(
       `INSERT INTO partner_signup_links (organization_id, code, label, is_active)
        VALUES (:organizationId, :code, 'Default', 1)`,
@@ -650,6 +822,10 @@ async function savePartnerProfile({ organizationId, body, userId }) {
     agreement_signed_at: body.agreement_signed_at !== undefined ? cleanDate(body.agreement_signed_at) : existing.agreement_signed_at,
     w9_received_at: body.w9_received_at !== undefined ? cleanDate(body.w9_received_at) : existing.w9_received_at,
     payment_method_note: body.payment_method_note !== undefined ? (body.payment_method_note || null) : existing.payment_method_note,
+    is_public: body.is_public === undefined ? existing.is_public : (body.is_public ? 1 : 0),
+    public_description: body.public_description !== undefined ? cleanPublicDescription(body.public_description) : existing.public_description,
+    logo_url: body.logo_url !== undefined ? cleanLogoUrl(body.logo_url) : existing.logo_url,
+    is_default_home_org: body.is_default_home_org === undefined ? existing.is_default_home_org : (body.is_default_home_org ? 1 : 0),
   };
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(next.slug)) throw httpError(400, 'Slug must be lowercase letters, numbers, and hyphens');
   if (!/^[A-Za-z0-9-]{4,32}$/.test(next.signup_code)) throw httpError(400, 'Signup code must be 4-32 letters, numbers, or hyphens');
@@ -670,7 +846,9 @@ async function savePartnerProfile({ organizationId, body, userId }) {
             program_start_date = :programStart, requires_review = :requiresReview,
             primary_contact_id = :primaryContactId, primary_contact_name = :primaryContactName,
             primary_contact_title = :primaryContactTitle, agreement_signed_at = :agreementSignedAt,
-            w9_received_at = :w9ReceivedAt, payment_method_note = :paymentMethodNote
+            w9_received_at = :w9ReceivedAt, payment_method_note = :paymentMethodNote,
+            is_public = :isPublic, public_description = :publicDescription,
+            logo_url = :logoUrl, is_default_home_org = :isDefault
       WHERE organization_id = :id`,
     {
       id: organizationId,
@@ -685,8 +863,13 @@ async function savePartnerProfile({ organizationId, body, userId }) {
       agreementSignedAt: next.agreement_signed_at,
       w9ReceivedAt: next.w9_received_at,
       paymentMethodNote: next.payment_method_note,
+      isPublic: next.is_public ? 1 : 0,
+      publicDescription: next.public_description || null,
+      logoUrl: next.logo_url || null,
+      isDefault: next.is_default_home_org ? 1 : 0,
     }
   );
+  if (next.is_default_home_org) await clearOtherDefaultHomeOrgs(organizationId);
   await logActivity({
     userId: userId || null,
     entityType: 'organization',
@@ -816,6 +999,9 @@ module.exports = {
   assignHomeOrg,
   attributeSignup,
   resolveSignupRef,
+  findDefaultHomeOrg,
+  listPublicSponsorOptions,
+  listPublicSponsors,
   resolveImportHomeOrg,
   listHistory,
   savePartnerProfile,

@@ -45,12 +45,19 @@ function norm(sql) {
 
 function seedPartner({
   id = 10, name = 'Grace Church', slug = 'grace-church', code = 'GRACE123', status = 'active', linkId = 1,
+  isPublic = 0, description = null, logoUrl = null, city = null, isDefault = 0,
 } = {}) {
-  state.orgs.set(id, { id, name, owner_id: 1 });
-  state.profiles.set(id, { organization_id: id, status, slug, signup_code: code, name });
+  state.orgs.set(id, { id, name, owner_id: 1, city });
+  state.profiles.set(id, {
+    organization_id: id, status, slug, signup_code: code, name, city,
+    is_public: isPublic ? 1 : 0,
+    public_description: description,
+    logo_url: logoUrl,
+    is_default_home_org: isDefault ? 1 : 0,
+  });
   state.links.push({
     id: linkId, organization_id: id, code, label: 'Default', is_active: 1, expires_at: null,
-    use_count: 0, default_tier_slug: 'friend', status, name,
+    use_count: 0, default_tier_slug: 'friend', status, name, slug,
   });
 }
 
@@ -65,7 +72,7 @@ async function mockQuery(sql, params) {
   const p = params && !Array.isArray(params) ? params : {};
   state.queries.push(s);
 
-  if (s.includes('information_schema.COLUMNS') && s.includes('home_org_id')) {
+  if (s.includes('information_schema.COLUMNS') && (s.includes('home_org_id') || s.includes('is_public'))) {
     return [state.columnReady ? [{ ok: 1 }] : []];
   }
   if (s.includes('information_schema')) return [[]];
@@ -162,6 +169,49 @@ async function mockQuery(sql, params) {
       .filter((row) => row.organization_id === Number(p.organizationId))
       .sort((a, b) => a.id - b.id)[0];
     return [link ? [link] : []];
+  }
+  if (s.includes('default-home-org')) {
+    const rows = [...state.profiles.values()]
+      .filter((row) => Number(row.is_default_home_org) === 1)
+      .sort((a, b) => a.organization_id - b.organization_id);
+    return [rows];
+  }
+  if (s.includes('public-sponsor-directory')) {
+    let rows = [...state.profiles.values()];
+    if (s.includes("pp.status = 'active'")) rows = rows.filter((row) => row.status === 'active');
+    if (s.includes('pp.is_public = 1')) rows = rows.filter((row) => Number(row.is_public) === 1);
+    if (p.q) {
+      const needle = String(p.q).replace(/[\\%_]/g, '').toLowerCase();
+      rows = rows.filter((row) => (
+        (row.name || '').toLowerCase().includes(needle)
+        || (row.city || '').toLowerCase().includes(needle)
+        || (row.public_description || '').toLowerCase().includes(needle)
+      ));
+    }
+    return [rows.map((row) => ({
+      name: row.name,
+      city: row.city || null,
+      public_description: row.public_description,
+      logo_url: row.logo_url,
+      slug: row.slug,
+      signup_code: row.signup_code,
+      payment_method_note: 'secret note',
+      w9_received_at: '2020-01-01',
+    }))];
+  }
+  if (s.includes('public-sponsor-options')) {
+    let rows = [...state.profiles.values()].filter((row) => row.status === 'active');
+    if (p.q) {
+      const needle = String(p.q).replace(/[\\%_]/g, '').toLowerCase();
+      rows = rows.filter((row) => (
+        (row.name || '').toLowerCase().includes(needle)
+        || (row.city || '').toLowerCase().includes(needle)
+        || (row.slug || '').toLowerCase().includes(needle)
+      ));
+    }
+    return [rows.map((row) => ({
+      name: row.name, city: row.city || null, slug: row.slug, signup_code: row.signup_code,
+    }))];
   }
   if (s.includes('LOWER(o.name)')) {
     const matches = [...state.profiles.values()].filter((row) => (
@@ -480,17 +530,171 @@ async function run() {
   });
 
   await test('migration is idempotent and has no destructive SQL', async () => {
-    const src = fs.readFileSync(path.join(serverSrc, 'migrations', '001_home_org_foundation.js'), 'utf8');
-    assert(!/DROP\s+TABLE/i.test(src), 'no drop table');
-    assert(!/\bTRUNCATE\b/i.test(src), 'no truncate');
-    assert(!/DELETE\s+FROM/i.test(src), 'no delete from');
+    for (const file of ['001_home_org_foundation.js', '002_sponsor_directory.js']) {
+      const src = fs.readFileSync(path.join(serverSrc, 'migrations', file), 'utf8');
+      assert(!/DROP\s+TABLE/i.test(src), `${file} no drop table`);
+      assert(!/\bTRUNCATE\b/i.test(src), `${file} no truncate`);
+      assert(!/DELETE\s+FROM/i.test(src), `${file} no delete from`);
+    }
     const db = { query: mockQuery };
     const first = await applyMigrations(db, { log() {} });
-    assertEq(first.applied, ['001_home_org_foundation'], 'applied once');
+    assertEq(first.applied, ['001_home_org_foundation', '002_sponsor_directory'], 'applied once');
     const second = await applyMigrations(db, { log() {} });
-    assertEq(second.skipped, ['001_home_org_foundation'], 'skipped second time');
+    assertEq(second.skipped, ['001_home_org_foundation', '002_sponsor_directory'], 'skipped second time');
     assertEq(second.applied.length, 0, 'not applied twice');
     assert(!state.queries.some((sql) => /DROP\s+TABLE|TRUNCATE|DELETE\s+FROM/i.test(sql)), 'runner issued no destructive SQL');
+  });
+
+  await test('empty sponsor uses the active default Home Org and ignores the signup link', async () => {
+    process.env.HOME_ORG_ENABLED = '1';
+    homeOrg.resetHomeOrgCache();
+    seedPartner();
+    seedPartner({
+      id: 20, name: 'Kingdom Connections', slug: 'kingdom-connections', code: 'KC123456',
+      linkId: 3, isDefault: 1, city: 'Tulsa',
+    });
+    seedContact();
+    const result = await homeOrg.attributeSignup({
+      contactId: 5, partner: 'grace-church', sponsor: '',
+    });
+    assertEq(result.applied, true, 'default applied');
+    assertEq(result.source, 'default_org', 'default source');
+    assertEq(state.contacts.get(5).home_org_id, 20, 'default org');
+    assertEq(state.contacts.get(5).organization_id, 99, 'billing org');
+    assertEq(state.history.length, 1, 'one history row');
+    assertEq(state.history[0].source, 'default_org', 'history source');
+    assertEq(state.history[0].toOrgId, 20, 'history target');
+    assertEq(state.links.find((row) => row.id === 1).use_count, 0, 'link not counted');
+  });
+
+  await test('empty sponsor leaves Kingdom Direct when no active default is configured', async () => {
+    process.env.HOME_ORG_ENABLED = '1';
+    homeOrg.resetHomeOrgCache();
+    seedPartner();
+    seedPartner({
+      id: 21, name: 'Paused Default', slug: 'paused-default', code: 'PAUSEDEF',
+      status: 'paused', linkId: 5, isDefault: 1,
+    });
+    seedContact();
+    const result = await homeOrg.attributeSignup({ contactId: 5, sponsor: '' });
+    assertEq(result.applied, false, 'not applied');
+    assertEq(result.reason, 'no_default', 'no active default');
+    assertEq(state.contacts.get(5).home_org_id, null, 'stays null');
+    assertEq(state.history.length, 0, 'no history');
+  });
+
+  await test('picker choice overrides the link pre-select', async () => {
+    process.env.HOME_ORG_ENABLED = '1';
+    homeOrg.resetHomeOrgCache();
+    seedPartner();
+    seedPartner({ id: 11, name: 'Hope Chapel', slug: 'hope-chapel', code: 'HOPE1234', linkId: 2, city: 'Dallas' });
+    seedContact();
+    const result = await homeOrg.attributeSignup({
+      contactId: 5, partner: 'grace-church', code: 'GRACE123', sponsor: 'hope-chapel',
+    });
+    assertEq(result.applied, true, 'choice applied');
+    assertEq(result.source, 'self_select', 'self select');
+    assertEq(state.contacts.get(5).home_org_id, 11, 'chosen org');
+    assertEq(state.history[0].source, 'self_select', 'history source');
+    assertEq(state.links.find((row) => row.id === 1).use_count, 0, 'original link not counted');
+    assertEq(state.links.find((row) => row.id === 2).use_count, 0, 'choice is not a link use');
+    assert(partnerTags(5).includes('Partner: Hope Chapel'), 'chosen tag');
+  });
+
+  await test('keeping the pre-selected sponsor still attributes the signup link', async () => {
+    process.env.HOME_ORG_ENABLED = '1';
+    homeOrg.resetHomeOrgCache();
+    seedPartner();
+    seedContact();
+    const result = await homeOrg.attributeSignup({
+      contactId: 5, partner: 'grace-church', sponsor: 'grace-church',
+    });
+    assertEq(result.applied, true, 'applied');
+    assertEq(result.source, 'signup_link', 'link source');
+    assertEq(state.contacts.get(5).home_org_id, 10, 'link org');
+    assertEq(state.links[0].use_count, 1, 'link counted');
+  });
+
+  await test('a paused sponsor choice does not assign and does not fall back to the link', async () => {
+    process.env.HOME_ORG_ENABLED = '1';
+    homeOrg.resetHomeOrgCache();
+    seedPartner();
+    seedPartner({
+      id: 12, name: 'Paused Chapel', slug: 'paused-chapel', code: 'PAUSE123', status: 'paused', linkId: 4,
+    });
+    seedContact();
+    const result = await homeOrg.attributeSignup({
+      contactId: 5, partner: 'grace-church', sponsor: 'paused-chapel',
+    });
+    assertEq(result.applied, false, 'not applied');
+    assertEq(result.reason, 'inactive', 'inactive');
+    assertEq(state.contacts.get(5).home_org_id, null, 'unchanged');
+    assertEq(state.history.length, 0, 'no history');
+    assertEq(state.links[0].use_count, 0, 'link not counted');
+  });
+
+  await test('public directory returns only active public partners with safe fields', async () => {
+    process.env.HOME_ORG_ENABLED = '1';
+    homeOrg.resetHomeOrgCache();
+    seedPartner({
+      id: 30, name: 'Open Chapel', slug: 'open-chapel', code: 'SECRET99', linkId: 8,
+      isPublic: 1, description: 'A short public line', logoUrl: '/uploads/open.png', city: 'Austin',
+    });
+    seedPartner({
+      id: 31, name: 'Quiet Church', slug: 'quiet-church', code: 'SECRET88', linkId: 9, isPublic: 0, city: 'Austin',
+    });
+    seedPartner({
+      id: 32, name: 'Paused Public', slug: 'paused-public', code: 'SECRET77', linkId: 10,
+      status: 'paused', isPublic: 1, description: 'Should stay hidden', city: 'Austin',
+    });
+    const directory = await request(app).get('/api/partners/public/directory');
+    assertEq(directory.status, 200, 'directory status');
+    assertEq(directory.body.enabled, true, 'directory on');
+    assertEq(directory.body.rows.length, 1, 'only one card');
+    const card = directory.body.rows[0];
+    assertEq(Object.keys(card).sort(), ['city', 'description', 'logo_url', 'name', 'signup_path'], 'safe keys');
+    assertEq(card, {
+      name: 'Open Chapel',
+      city: 'Austin',
+      description: 'A short public line',
+      logo_url: '/uploads/open.png',
+      signup_path: '/join?partner=open-chapel',
+    }, 'card');
+    const dumped = JSON.stringify(directory.body);
+    assert(!dumped.includes('SECRET'), 'no signup code');
+    assert(!dumped.includes('w9'), 'no w9');
+    assert(!dumped.includes('secret note'), 'no payment note');
+    assert(!dumped.includes('Quiet'), 'private partner hidden');
+    assert(!dumped.includes('Paused'), 'paused partner hidden');
+
+    const searched = await request(app).get('/api/partners/public/directory').query({ q: 'Austin' });
+    assertEq(searched.body.rows.length, 1, 'search hits the public partner');
+    const missed = await request(app).get('/api/partners/public/directory').query({ q: 'Quiet' });
+    assertEq(missed.body.rows.length, 0, 'search does not reveal a private partner');
+
+    const options = await request(app).get('/api/partners/public/options');
+    assertEq(options.body.enabled, true, 'options on');
+    const names = options.body.rows.map((row) => row.name).sort();
+    assertEq(names, ['Open Chapel', 'Quiet Church'], 'active partners only');
+    assert(options.body.rows.every((row) => Object.keys(row).sort().join() === 'city,name,slug'), 'option keys');
+    assert(!JSON.stringify(options.body).includes('SECRET'), 'options omit codes');
+  });
+
+  await test('flag off hides the directory, the picker, and sponsor attribution', async () => {
+    process.env.HOME_ORG_ENABLED = '0';
+    homeOrg.resetHomeOrgCache();
+    seedPartner({ isPublic: 1, isDefault: 1, code: 'SECRET99' });
+    seedContact();
+    const directory = await request(app).get('/api/partners/public/directory');
+    assertEq(directory.body, { enabled: false, rows: [] }, 'directory off');
+    const options = await request(app).get('/api/partners/public/options');
+    assertEq(options.body, { enabled: false, default_name: null, rows: [] }, 'options off');
+    const signup = await homeOrg.attributeSignup({
+      contactId: 5, partner: 'grace-church', sponsor: 'grace-church',
+    });
+    assertEq(signup, { applied: false, reason: 'disabled' }, 'sponsor ignored');
+    assertEq(state.history.length, 0, 'no history');
+    assert(!JSON.stringify(directory.body).includes('Grace'), 'no partner leaked');
   });
 
   await test('flag off hides partner writes and public resolve reports disabled', async () => {
