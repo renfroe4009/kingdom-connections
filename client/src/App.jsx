@@ -83,6 +83,8 @@ import PortalPaymentMethods from './admin/pages/portal/PortalPaymentMethods.jsx'
 import PortalProfile from './admin/pages/portal/PortalProfile.jsx';
 import PortalResetPassword from './admin/pages/portal/PortalResetPassword.jsx';
 import PortalRegister from './admin/pages/portal/PortalRegister.jsx';
+import PortalOrganization from './admin/pages/portal/PortalOrganization.jsx';
+import SponsorsAdminPage from './admin/pages/SponsorsAdminPage.jsx';
 import PortalVerifyEmail from './admin/pages/portal/PortalVerifyEmail.jsx';
 import PortalGiving from './admin/pages/portal/PortalGiving.jsx';
 import PortalMembership from './admin/pages/portal/PortalMembership.jsx';
@@ -218,6 +220,7 @@ export default function App() {
         <Route path="subscriptions"      element={<PortalSubscriptions />} />
         <Route path="payment-methods"    element={<PortalPaymentMethods />} />
         <Route path="profile"            element={<PortalProfile />} />
+        <Route path="organization"       element={<PortalOrganization />} />
       </Route>
 
       <Route path="/admin" element={
@@ -250,6 +253,7 @@ export default function App() {
         <Route path="subscriptions"             element={<PermissionRoute perm="subscriptions.read"><SubscriptionsList /></PermissionRoute>} />
         <Route path="subscriptions/:id"         element={<PermissionRoute perm="subscriptions.read"><SubscriptionDetail /></PermissionRoute>} />
 
+        <Route path="fundraising/sponsors"      element={<PermissionRoute perm="partners.read"><SponsorsAdminPage /></PermissionRoute>} />
         <Route path="donations"                 element={<PermissionRoute perm="donations.read"><DonationsList /></PermissionRoute>} />
         <Route path="donations/funds"           element={<PermissionRoute perm="donations.read"><FundsList /></PermissionRoute>} />
         <Route path="donations/text-to-give"    element={<PermissionRoute perm="settings.manage"><TextToGiveSettingsPage /></PermissionRoute>} />

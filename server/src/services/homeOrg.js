@@ -547,6 +547,19 @@ async function applyChosenSponsor({ contactId, slug, partner, code, userId }) {
   return signupResult(assigned, 'self_select');
 }
 
+// Portal register and the Give widget share this. A missing sponsor key keeps
+// the Phase 1 link/code path. An empty string is the picker left blank.
+function buildRegistrationAttribution(body) {
+  if (!body || typeof body !== 'object') return null;
+  const sponsorSent = Object.prototype.hasOwnProperty.call(body, 'sponsor');
+  const partner = body.partner == null || String(body.partner).trim() === '' ? null : String(body.partner).trim();
+  const code = body.code == null || String(body.code).trim() === '' ? null : String(body.code).trim();
+  if (!sponsorSent && !partner && !code) return null;
+  const input = { partner, code };
+  if (sponsorSent) input.sponsor = body.sponsor;
+  return input;
+}
+
 // sponsor === undefined keeps the Phase 1 link/code path.
 // sponsor === '' is an explicit empty picker: use the configured default Home Org.
 // sponsor === '<slug>' is the member's choice and wins over the link.
@@ -743,6 +756,16 @@ async function clearOtherDefaultHomeOrgs(organizationId) {
   );
 }
 
+async function resolveCardEditor(value) {
+  if (value === undefined) return undefined;
+  if (value == null || value === '') return null;
+  const id = Number(value);
+  if (!Number.isInteger(id) || id <= 0) throw httpError(400, 'Card editor contact was not found');
+  const [[row]] = await db.query('SELECT id FROM contacts WHERE id = :id', { id });
+  if (!row) throw httpError(400, 'Card editor contact was not found');
+  return id;
+}
+
 async function savePartnerProfile({ organizationId, body, userId }) {
   assertNoBankFields(body || {});
   const [[org]] = await db.query(
@@ -768,12 +791,12 @@ async function savePartnerProfile({ organizationId, body, userId }) {
          (organization_id, status, slug, signup_code, program_start_date, requires_review,
           primary_contact_id, primary_contact_name, primary_contact_title,
           agreement_signed_at, w9_received_at, payment_method_note,
-          is_public, public_description, logo_url, is_default_home_org)
+          is_public, public_description, logo_url, is_default_home_org, card_editor_contact_id)
        VALUES
          (:organizationId, :status, :slug, :signupCode, :programStart, :requiresReview,
           :primaryContactId, :primaryContactName, :primaryContactTitle,
           :agreementSignedAt, :w9ReceivedAt, :paymentMethodNote,
-          :isPublic, :publicDescription, :logoUrl, :isDefault)`,
+          :isPublic, :publicDescription, :logoUrl, :isDefault, :cardEditorId)`,
       {
         organizationId,
         status,
@@ -791,6 +814,7 @@ async function savePartnerProfile({ organizationId, body, userId }) {
         publicDescription: cleanPublicDescription(body.public_description),
         logoUrl: cleanLogoUrl(body.logo_url),
         isDefault,
+        cardEditorId: (await resolveCardEditor(body.card_editor_contact_id)) ?? null,
       }
     );
     if (isDefault) await clearOtherDefaultHomeOrgs(organizationId);
@@ -810,6 +834,9 @@ async function savePartnerProfile({ organizationId, body, userId }) {
     return getPartner(organizationId);
   }
 
+  const cardEditorId = body.card_editor_contact_id !== undefined
+    ? await resolveCardEditor(body.card_editor_contact_id)
+    : (existing.card_editor_contact_id ?? null);
   const next = {
     status: body.status || existing.status,
     slug: body.slug != null ? String(body.slug).trim() : existing.slug,
@@ -826,6 +853,7 @@ async function savePartnerProfile({ organizationId, body, userId }) {
     public_description: body.public_description !== undefined ? cleanPublicDescription(body.public_description) : existing.public_description,
     logo_url: body.logo_url !== undefined ? cleanLogoUrl(body.logo_url) : existing.logo_url,
     is_default_home_org: body.is_default_home_org === undefined ? existing.is_default_home_org : (body.is_default_home_org ? 1 : 0),
+    card_editor_contact_id: cardEditorId,
   };
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(next.slug)) throw httpError(400, 'Slug must be lowercase letters, numbers, and hyphens');
   if (!/^[A-Za-z0-9-]{4,32}$/.test(next.signup_code)) throw httpError(400, 'Signup code must be 4-32 letters, numbers, or hyphens');
@@ -848,7 +876,8 @@ async function savePartnerProfile({ organizationId, body, userId }) {
             primary_contact_title = :primaryContactTitle, agreement_signed_at = :agreementSignedAt,
             w9_received_at = :w9ReceivedAt, payment_method_note = :paymentMethodNote,
             is_public = :isPublic, public_description = :publicDescription,
-            logo_url = :logoUrl, is_default_home_org = :isDefault
+            logo_url = :logoUrl, is_default_home_org = :isDefault,
+            card_editor_contact_id = :cardEditorId
       WHERE organization_id = :id`,
     {
       id: organizationId,
@@ -867,6 +896,7 @@ async function savePartnerProfile({ organizationId, body, userId }) {
       publicDescription: next.public_description || null,
       logoUrl: next.logo_url || null,
       isDefault: next.is_default_home_org ? 1 : 0,
+      cardEditorId: next.card_editor_contact_id,
     }
   );
   if (next.is_default_home_org) await clearOtherDefaultHomeOrgs(organizationId);
@@ -883,13 +913,17 @@ async function savePartnerProfile({ organizationId, body, userId }) {
 
 async function getPartner(organizationId) {
   const [[profile]] = await db.query(
-    `SELECT pp.*, o.name AS organization_name
+    `SELECT pp.*, o.name AS organization_name,
+            CONCAT_WS(' ', ec.first_name, ec.last_name) AS effective_card_editor_name,
+            ec.email AS effective_card_editor_email
        FROM partner_profiles pp
        JOIN organizations o ON o.id = pp.organization_id
+       LEFT JOIN contacts ec ON ec.id = COALESCE(pp.card_editor_contact_id, pp.primary_contact_id)
       WHERE pp.organization_id = :id`,
     { id: organizationId }
   );
   if (!profile) return null;
+  profile.effective_card_editor_contact_id = profile.card_editor_contact_id || profile.primary_contact_id || null;
   const [links] = await db.query(
     `SELECT l.*, t.name AS default_tier_name, t.slug AS default_tier_slug
        FROM partner_signup_links l
@@ -998,6 +1032,7 @@ module.exports = {
   environmentIsStaging,
   assignHomeOrg,
   attributeSignup,
+  buildRegistrationAttribution,
   resolveSignupRef,
   findDefaultHomeOrg,
   listPublicSponsorOptions,
@@ -1009,4 +1044,5 @@ module.exports = {
   createSignupLink,
   updateSignupLink,
   linkIsOpen,
+  cleanLogoUrl,
 };

@@ -60,15 +60,43 @@ export function AuthProvider({ children }) {
     return establishSession(data);
   }
 
+  function viewingAsPortalUser() {
+    try {
+      const raw = localStorage.getItem('lc_impersonate_user');
+      return !!(raw && JSON.parse(raw).portal_view_as);
+    } catch (_err) {
+      return false;
+    }
+  }
+
   async function logout() {
-    // Fire-and-forget — server is stateless JWT, so this is only for logging.
-    try { await api.post('/auth/logout'); } catch (_e) { /* ignore */ }
+    if (viewingAsPortalUser()) {
+      try { await api.post('/portal/view-as/stop'); } catch (_e) { /* still leave the session */ }
+    } else {
+      // Fire-and-forget — server is stateless JWT, so this is only for logging.
+      try { await api.post('/auth/logout'); } catch (_e) { /* ignore */ }
+    }
     localStorage.removeItem('lc_token');
     localStorage.removeItem('lc_user');
     localStorage.removeItem('lc_impersonate_token');
     localStorage.removeItem('lc_impersonate_user');
     setUser(null);
     setImpersonating(null);
+  }
+
+  async function viewAsPortalUser(userId) {
+    const { data } = await api.post(`/portal/admin/view-as/${userId}`);
+    const person = { ...(data.impersonating || {}), portal_view_as: true };
+    localStorage.setItem('lc_impersonate_token', data.token);
+    localStorage.setItem('lc_impersonate_user', JSON.stringify(person));
+    window.location.assign('/portal/dashboard');
+  }
+
+  async function exitPortalViewAs() {
+    try { await api.post('/portal/view-as/stop'); } catch (_e) { /* logged when the token is still valid */ }
+    localStorage.removeItem('lc_impersonate_token');
+    localStorage.removeItem('lc_impersonate_user');
+    window.location.assign('/admin/portal');
   }
 
   // Start impersonating a report — fetches a short-lived token from the server.
@@ -100,7 +128,7 @@ export function AuthProvider({ children }) {
     !!user && (user.roles?.includes('admin') || user.permissions?.includes(perm));
 
   return (
-    <AuthCtx.Provider value={{ user, loading, login, verifyMfa, logout, can, impersonating, impersonate, stopImpersonating, updateDashboardPreference }}>
+    <AuthCtx.Provider value={{ user, loading, login, verifyMfa, logout, can, impersonating, impersonate, stopImpersonating, viewAsPortalUser, exitPortalViewAs, updateDashboardPreference }}>
       {children}
     </AuthCtx.Provider>
   );

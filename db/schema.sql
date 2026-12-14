@@ -393,6 +393,7 @@ CREATE TABLE `contacts` (
   KEY `idx_contacts_name` (`last_name`,`first_name`),
   KEY `idx_contacts_merged_into` (`merged_into_id`),
   KEY `idx_contacts_home_org` (`home_org_id`),
+  KEY `idx_contacts_home_org_name` (`home_org_id`,`last_name`,`first_name`),
   CONSTRAINT `fk_contacts_merged_into` FOREIGN KEY (`merged_into_id`) REFERENCES `contacts` (`id`) ON DELETE SET NULL,
   CONSTRAINT `fk_contacts_org` FOREIGN KEY (`organization_id`) REFERENCES `organizations` (`id`) ON DELETE SET NULL,
   CONSTRAINT `fk_contacts_owner` FOREIGN KEY (`owner_id`) REFERENCES `users` (`id`) ON DELETE SET NULL,
@@ -1518,6 +1519,7 @@ CREATE TABLE `payments` (
   KEY `fk_pay_user` (`recorded_by`),
   KEY `idx_pay_batch` (`batch_id`),
   KEY `idx_pay_settle` (`settled_at`),
+  KEY `idx_pay_received` (`received_at`),
   KEY `fk_payments_vault` (`vault_profile_id`),
   CONSTRAINT `fk_pay_invoice` FOREIGN KEY (`invoice_id`) REFERENCES `invoices` (`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_pay_user` FOREIGN KEY (`recorded_by`) REFERENCES `users` (`id`) ON DELETE SET NULL,
@@ -2024,6 +2026,7 @@ CREATE TABLE `subscriptions` (
   KEY `fk_subscriptions_vault` (`vault_profile_id`),
   KEY `fk_subscriptions_fund` (`fund_id`),
   KEY `fk_subscriptions_tier` (`membership_tier_id`),
+  KEY `idx_sub_membership_contact` (`membership_tier_id`,`contact_id`),
   CONSTRAINT `fk_sub_contact` FOREIGN KEY (`contact_id`) REFERENCES `contacts` (`id`) ON DELETE SET NULL,
   CONSTRAINT `fk_sub_org` FOREIGN KEY (`organization_id`) REFERENCES `organizations` (`id`) ON DELETE SET NULL,
   CONSTRAINT `fk_sub_owner` FOREIGN KEY (`owner_id`) REFERENCES `users` (`id`) ON DELETE SET NULL,
@@ -2400,6 +2403,7 @@ CREATE TABLE `partner_profiles` (
   `public_description` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `logo_url` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `is_default_home_org` tinyint(1) NOT NULL DEFAULT '0',
+  `card_editor_contact_id` int unsigned DEFAULT NULL,
   `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`organization_id`),
@@ -2409,8 +2413,10 @@ CREATE TABLE `partner_profiles` (
   KEY `idx_partner_profiles_public` (`is_public`,`status`),
   KEY `idx_partner_profiles_default_home` (`is_default_home_org`),
   KEY `idx_partner_profiles_primary_contact` (`primary_contact_id`),
+  KEY `idx_partner_profiles_card_editor` (`card_editor_contact_id`),
   CONSTRAINT `fk_partner_profiles_org` FOREIGN KEY (`organization_id`) REFERENCES `organizations` (`id`) ON DELETE CASCADE,
-  CONSTRAINT `fk_partner_profiles_contact` FOREIGN KEY (`primary_contact_id`) REFERENCES `contacts` (`id`) ON DELETE SET NULL
+  CONSTRAINT `fk_partner_profiles_contact` FOREIGN KEY (`primary_contact_id`) REFERENCES `contacts` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_partner_profiles_card_editor` FOREIGN KEY (`card_editor_contact_id`) REFERENCES `contacts` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 DROP TABLE IF EXISTS `home_org_history`;
@@ -2428,10 +2434,30 @@ CREATE TABLE `home_org_history` (
   PRIMARY KEY (`id`),
   KEY `idx_home_org_history_contact` (`contact_id`,`changed_at`),
   KEY `idx_home_org_history_to` (`to_org_id`),
+  KEY `idx_home_org_history_org_changed` (`to_org_id`,`changed_at`),
   CONSTRAINT `fk_home_org_history_contact` FOREIGN KEY (`contact_id`) REFERENCES `contacts` (`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_home_org_history_from` FOREIGN KEY (`from_org_id`) REFERENCES `organizations` (`id`) ON DELETE SET NULL,
   CONSTRAINT `fk_home_org_history_to` FOREIGN KEY (`to_org_id`) REFERENCES `organizations` (`id`) ON DELETE SET NULL,
   CONSTRAINT `fk_home_org_history_user` FOREIGN KEY (`changed_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `org_portal_roles`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `org_portal_roles` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `organization_id` int unsigned NOT NULL,
+  `user_id` int unsigned NOT NULL,
+  `role` enum('admin','viewer') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'viewer',
+  `updated_by` int unsigned DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_org_portal_user` (`organization_id`,`user_id`),
+  KEY `idx_org_portal_roles_user` (`user_id`),
+  CONSTRAINT `fk_org_portal_roles_org` FOREIGN KEY (`organization_id`) REFERENCES `organizations` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_org_portal_roles_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_org_portal_roles_updater` FOREIGN KEY (`updated_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 DROP TABLE IF EXISTS `schema_migrations`;
@@ -2445,7 +2471,7 @@ CREATE TABLE `schema_migrations` (
   UNIQUE KEY `uq_schema_migrations_name` (`name`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
-INSERT INTO `schema_migrations` (`name`) VALUES ('001_home_org_foundation'), ('002_sponsor_directory');
+INSERT INTO `schema_migrations` (`name`) VALUES ('001_home_org_foundation'), ('002_sponsor_directory'), ('003_org_portal_sponsors');
 
 /*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;
 

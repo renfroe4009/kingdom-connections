@@ -530,7 +530,7 @@ async function run() {
   });
 
   await test('migration is idempotent and has no destructive SQL', async () => {
-    for (const file of ['001_home_org_foundation.js', '002_sponsor_directory.js']) {
+    for (const file of ['001_home_org_foundation.js', '002_sponsor_directory.js', '003_org_portal_sponsors.js']) {
       const src = fs.readFileSync(path.join(serverSrc, 'migrations', file), 'utf8');
       assert(!/DROP\s+TABLE/i.test(src), `${file} no drop table`);
       assert(!/\bTRUNCATE\b/i.test(src), `${file} no truncate`);
@@ -538,9 +538,9 @@ async function run() {
     }
     const db = { query: mockQuery };
     const first = await applyMigrations(db, { log() {} });
-    assertEq(first.applied, ['001_home_org_foundation', '002_sponsor_directory'], 'applied once');
+    assertEq(first.applied, ['001_home_org_foundation', '002_sponsor_directory', '003_org_portal_sponsors'], 'applied once');
     const second = await applyMigrations(db, { log() {} });
-    assertEq(second.skipped, ['001_home_org_foundation', '002_sponsor_directory'], 'skipped second time');
+    assertEq(second.skipped, ['001_home_org_foundation', '002_sponsor_directory', '003_org_portal_sponsors'], 'skipped second time');
     assertEq(second.applied.length, 0, 'not applied twice');
     assert(!state.queries.some((sql) => /DROP\s+TABLE|TRUNCATE|DELETE\s+FROM/i.test(sql)), 'runner issued no destructive SQL');
   });
@@ -599,6 +599,23 @@ async function run() {
     assertEq(state.links.find((row) => row.id === 1).use_count, 0, 'original link not counted');
     assertEq(state.links.find((row) => row.id === 2).use_count, 0, 'choice is not a link use');
     assert(partnerTags(5).includes('Partner: Hope Chapel'), 'chosen tag');
+  });
+
+  await test('portal registration builder keeps a blank sponsor and drops an omitted one', async () => {
+    const blank = homeOrg.buildRegistrationAttribution({ partner: 'grace-church', code: 'GRACE123', sponsor: '' });
+    assert(Object.prototype.hasOwnProperty.call(blank, 'sponsor'), 'blank sponsor is present');
+    assertEq(blank.sponsor, '', 'blank value');
+    assertEq(blank.partner, 'grace-church', 'partner kept');
+    assertEq(blank.code, 'GRACE123', 'code kept');
+    const chosen = homeOrg.buildRegistrationAttribution({ partner: 'grace-church', sponsor: 'hope-chapel' });
+    assertEq(chosen.sponsor, 'hope-chapel', 'override slug');
+    const omitted = homeOrg.buildRegistrationAttribution({ partner: 'grace-church' });
+    assert(!Object.prototype.hasOwnProperty.call(omitted, 'sponsor'), 'omitted key stays omitted');
+    assertEq(omitted.partner, 'grace-church', 'link still sent');
+    assertEq(homeOrg.buildRegistrationAttribution({}), null, 'nothing to attribute');
+    assertEq(homeOrg.buildRegistrationAttribution(null), null, 'null body');
+    const portalSrc = fs.readFileSync(path.join(serverSrc, 'routes', 'portal.js'), 'utf8');
+    assert(portalSrc.includes('buildRegistrationAttribution(req.body'), 'register uses the builder');
   });
 
   await test('keeping the pre-selected sponsor still attributes the signup link', async () => {

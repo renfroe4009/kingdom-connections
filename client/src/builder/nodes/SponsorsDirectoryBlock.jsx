@@ -8,15 +8,7 @@ import { useNode } from '@craftjs/core';
 import api from '../../api/client.js';
 import { FieldGroup, NumberField, TextField, TextareaField } from '../fields/index.jsx';
 import { IDENTITY_DEFAULTS, cssVars, cx, useDomIdentity, useIsEditing, useNodeRef } from './nodeUtils.js';
-
-const API_ORIGIN = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
-
-function resolveMediaUrl(url) {
-  if (!url) return '';
-  if (/^https?:\/\//i.test(url)) return url;
-  if (url.startsWith('/') && !url.startsWith('//')) return `${API_ORIGIN}${url}`;
-  return '';
-}
+import { sponsorImageSrc } from '../../components/SponsorCard.jsx';
 
 export default function SponsorsDirectoryBlock({
   heading, intro, searchPlaceholder, buttonLabel, emptyText, columns,
@@ -88,15 +80,15 @@ export default function SponsorsDirectoryBlock({
           )}
           <div className="bx-card-grid" style={cssVars({ '--bx-cards': Number(columns) || 3 })}>
             {visible.map((row) => {
-              const logo = resolveMediaUrl(row.logo_url);
+              const logo = sponsorImageSrc(row.logo_url);
               const join = (
                 editing
                   ? <span className="bx-btn bx-sponsors__join">{buttonLabel}</span>
                   : <Link className="bx-btn bx-sponsors__join" to={row.signup_path}>{buttonLabel}</Link>
               );
               return (
-                <article key={row.signup_path} className="bx-card">
-                  {logo && <img className="bx-card__media" src={logo} alt="" />}
+                <article key={row.signup_path} className="bx-card kc-sponsor-card">
+                  <img className={'bx-card__media kc-sponsor-card__media' + (row.logo_url ? '' : ' kc-sponsor-card__media--placeholder')} src={logo} alt="" />
                   <div className="bx-card__body">
                     <h3 className="bx-card__title">{row.name}</h3>
                     {row.city && <p className="bx-card__eyebrow">{row.city}</p>}

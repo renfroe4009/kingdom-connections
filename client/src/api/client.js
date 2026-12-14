@@ -11,10 +11,27 @@ const api = axios.create({
   baseURL: API_BASE,
 });
 
+function portalViewAsActive() {
+  try {
+    const raw = localStorage.getItem('lc_impersonate_user');
+    return !!(raw && JSON.parse(raw).portal_view_as);
+  } catch (_err) {
+    return false;
+  }
+}
+
 api.interceptors.request.use((config) => {
   // Use impersonation token when active, fall back to the real token.
   const token = localStorage.getItem('lc_impersonate_token') || localStorage.getItem('lc_token');
   if (token) config.headers.Authorization = `Bearer ${token}`;
+  const method = String(config.method || 'get').toLowerCase();
+  const url = String(config.url || '');
+  const stopping = method === 'post' && url.includes('/portal/view-as/stop');
+  if (portalViewAsActive() && !['get', 'head', 'options'].includes(method) && !stopping) {
+    const error = new Error('View-as is read-only');
+    error.response = { status: 403, data: { error: 'View-as is read-only' } };
+    return Promise.reject(error);
+  }
   return config;
 });
 

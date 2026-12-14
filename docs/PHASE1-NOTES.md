@@ -1,6 +1,6 @@
 # Phase 1 — Home Org and Kingdom Partners
 
-Phase 1 adds a Home Org on each contact, a Kingdom Partner profile on an organization, an append-only history of Home Org changes, signup links, admin assignment (contact, bulk, CSV), automatic `Partner: <name>` tags, a Members Sponsor column, and a feature flag. It does not add commissions, membership-year crediting, sponsor stamping on subscriptions, grants, channels, a partner dashboard, or partner logins.
+Phase 1 adds a Home Org on each contact, a Kingdom Partner profile on an organization, an append-only history of Home Org changes, signup links, admin assignment (contact, bulk, CSV), automatic `Partner: <name>` tags, a Members Sponsor column, and a feature flag. It does not add commissions, membership-year crediting, sponsor stamping on subscriptions, grants, or channels. There is no separate partner login. Kingdom Partner tools are a section of the existing customer portal when the portal user’s contact is linked to that organization.
 
 `contacts.organization_id` is unchanged. It is still the billing / portal / mobile organization. Home Org is `contacts.home_org_id`. Null means Kingdom Direct.
 
@@ -43,8 +43,9 @@ Do not boot the server to migrate. `src/index.js` does not run migrations.
 | --- | --- |
 | `001_home_org_foundation` | Contact columns, partner tables, history, signup links, `partners.read` / `partners.write` |
 | `002_sponsor_directory` | Directory fields, default Home Org flag, `default_org` source. Does not create an organization or turn the flag on |
+| `003_org_portal_sponsors` | `card_editor_contact_id`, `org_portal_roles`, report indexes, `portal.impersonate` for admin only |
 
-Fresh installs: `db/schema.sql` already contains the final tables and records `001_home_org_foundation` in `schema_migrations`. `db/seed.sql` grants the new permissions (ids 31 and 32). The seed does not turn the flag on.
+Fresh installs: `db/schema.sql` already contains the final tables and records `001_home_org_foundation`, `002_sponsor_directory`, and `003_org_portal_sponsors` in `schema_migrations`. `db/seed.sql` grants the new permissions (ids 31, 32, and 33). The seed does not turn the flag on.
 
 ### Tables and columns
 
@@ -66,6 +67,15 @@ Fresh installs: `db/schema.sql` already contains the final tables and records `0
 - `public_description` varchar(500) — short directory text
 - `logo_url` varchar(500) — https URL or a site path such as `/uploads/...`
 - `is_default_home_org` tinyint default 0 — the Home Org used when a member joins and does not choose a sponsor. Only one row should be 1. Public signup uses it only when that partner is `active`
+- `card_editor_contact_id` int unsigned NULL, FK contacts SET NULL. Who may edit the public card from the portal. Null means the primary contact
+
+`org_portal_roles` (one row per portal user per organization):
+
+- `organization_id` FK CASCADE, `user_id` FK CASCADE, unique together
+- `role` enum `admin` or `viewer` (default `viewer`)
+- `updated_by` FK users SET NULL
+
+Indexes added for these lists: `idx_home_org_history_org_changed (to_org_id, changed_at)`, `idx_contacts_home_org_name (home_org_id, last_name, first_name)`, `idx_pay_received (received_at)`, `idx_sub_membership_contact (membership_tier_id, contact_id)`.
 
 `partner_signup_links`:
 
@@ -86,8 +96,9 @@ Fresh installs: `db/schema.sql` already contains the final tables and records `0
 | --- | --- |
 | `partners.read` | admin, manager, readonly |
 | `partners.write` | admin |
+| `portal.impersonate` | admin only |
 
-Not granted to sales or portal. Not added to the MFA-mandatory list. Admin still bypasses `requirePermission` on the server and `can()` in the client; the rows are inserted anyway. The migration inserts by key. The seed uses ids 31 and 32 for a fresh database whose permission list ends at `notes.read` (30).
+Not granted to sales or portal. Not added to the MFA-mandatory list. Admin still bypasses `requirePermission` on the server and `can()` in the client; the rows are inserted anyway. View-as also requires the admin role in code, so granting `portal.impersonate` to another role does not open it. The migration inserts by key. The seed uses ids 31, 32, and 33.
 
 ## Endpoints
 
@@ -103,6 +114,24 @@ Not granted to sales or portal. Not added to the MFA-mandatory list. Admin still
 | PUT | `/api/partners/:organizationId` | `partners.write` | 404 |
 | POST | `/api/partners/:organizationId/links` | `partners.write` | 404 |
 | PATCH | `/api/partners/:organizationId/links/:linkId` | `partners.write` | 404 |
+| GET | `/api/partners/sponsors` | `partners.read` | 404 |
+| GET | `/api/partners/reports/members` | `partners.read` | 404 |
+| GET | `/api/partners/reports/signups?from=&to=` | `partners.read` | 404 |
+| GET | `/api/partners/reports/revenue?from=&to=` | `partners.read` | 404 |
+| GET | `/api/partners/:organizationId/portal-users` | `partners.read` | 404 |
+| PUT | `/api/partners/:organizationId/portal-users/:userId` | `partners.write` | 404 |
+| GET | `/api/portal/admin/users` | `portal.manage` | still lists users; adds `organization_id` and paging |
+| PATCH | `/api/portal/admin/users/:id/organization` | `portal.manage` | 404 |
+| GET | `/api/portal/org` | linked portal user | 404 |
+| GET | `/api/portal/org/members` | linked portal user | 404 |
+| GET | `/api/portal/org/reports` | linked portal user | 404 |
+| GET | `/api/portal/org/activity` | linked portal user | 404 |
+| PATCH | `/api/portal/org/card` | org admin or designated editor | 404 |
+| POST | `/api/portal/org/card/logo` | org admin or designated editor | 404 |
+| GET | `/api/portal/org/users` | linked portal user | 404 |
+| PUT | `/api/portal/org/users/:userId` | org admin | 404 |
+| POST | `/api/portal/admin/view-as/:userId` | `portal.impersonate` and the admin role | 404 |
+| POST | `/api/portal/view-as/stop` | the view-as session | 400 when it is not a view-as session |
 | GET | `/api/contacts/:id/home-org` | `contacts.read` | 404 |
 | PATCH | `/api/contacts/:id/home-org` | `partners.write` | 404 |
 | POST | `/api/contacts/home-org/bulk` | `partners.write` | 404 |
@@ -110,7 +139,7 @@ Not granted to sales or portal. Not added to the MFA-mandatory list. Admin still
 | GET | `/api/contacts`, `/api/contacts/:id` | `contacts.read` | same SQL as before |
 | GET | `/api/membership/admin` | `membership.read` | same SQL as before |
 | GET | `/api/membership/admin/summary` | `membership.read` | no `by_sponsor` field |
-| POST | `/api/portal/register` | public | `partner` / `code` ignored |
+| POST | `/api/portal/register` | public | `partner` / `code` / `sponsor` ignored |
 | POST | `/api/membership/public/signup` | public | ignored |
 | POST | `/api/membership/public/signup-saved` | portal user | ignored |
 | POST | `/api/membership/public/signup-intent` | public | payload unchanged when `partner`, `code`, and `sponsor` are absent |
@@ -144,6 +173,8 @@ Written with the existing `logActivity` after the database change (best-effort):
 - organization `home_org_member_assigned` and `home_org_member_removed`
 - organization `partner_profile_created`, `partner_profile_updated`
 - organization `partner_signup_link_created`, `partner_signup_link_updated`
+- organization `partner_card_updated`, `org_portal_role_updated`, `portal_user_org_linked`, `portal_user_org_unlinked` (these four are required writes; a logging failure fails the request)
+- user `portal_view_as_start`, `portal_view_as_stop` (actor, portal user, and time in the meta)
 
 `activities.entity_type` is still `contact` or `organization`. The enum was not changed.
 
@@ -156,15 +187,21 @@ Flag off: these controls are not rendered.
 - Contacts list: **Home Org** column and filter, and **Set Home Org** on the bulk bar (needs `partners.write`).
 - Members (`/admin/membership`): **Sponsor** column, sponsor filter, **Export** of the loaded rows, **By Sponsor** on the summary, and **Set Home Org** for selected members who have a contact. Rows with no contact are skipped.
 - CSV Import: map a column to `home_org` when the flag is on. **Preview** is a dry run. **Run Import** commits. The result line uses `success` / `failed` (and `would_succeed` / `would_fail` for a preview).
-- Public `/join?partner=<slug>` or `?code=<code>` on the give widget preselects that partner in **Sponsor organization (optional)** and preselects `default_tier_slug` when resolve finds an active partner. The member can change or clear the sponsor. Membership signup sends `sponsor` (the slug, or `""` when cleared) along with `partner` / `code`. A different slug wins (`self_select`, and the original link’s `use_count` does not increase). The same slug keeps the link or code source and counts the use. An empty sponsor assigns the active default Home Org (`default_org`) and does not count the link. If no active default is set, Home Org stays null (Kingdom Direct). Nothing creates that default organization. Donations in the give widget are unchanged and do not send `sponsor`. Portal register is unchanged: it still sends only `partner` / `code` after resolve, with no picker and no default fallback. A missing or rejected partner does not change a request that has no `sponsor` field.
+- Public `/join?partner=<slug>` or `?code=<code>` on the give widget preselects that partner in **Sponsor organization (optional)** and preselects `default_tier_slug` when resolve finds an active partner. The member can change or clear the sponsor. Membership signup sends `sponsor` (the slug, or `""` when cleared) along with `partner` / `code`. A different slug wins (`self_select`, and the original link’s `use_count` does not increase). The same slug keeps the link or code source and counts the use. An empty sponsor assigns the active default Home Org (`default_org`) and does not count the link. If no active default is set, Home Org stays null (Kingdom Direct). Nothing creates that default organization. Donations in the give widget are unchanged and do not send `sponsor`. Portal register (`/portal/register`) uses the same picker when the flag is on, including a `?partner=` or `?code=` pre-fill. A blank sponsor is sent as `""` and uses the default Home Org. Flag off: the picker is hidden and `sponsor` is not sent.
+- Fundraising top nav, tab strip (not a new sidebar item): **Sponsors**. List, filters, and the three read-only reports with CSV. Each row links to the organization page.
+- Organization page, Kingdom Partner card: **Primary contact record**, **Who may edit the sponsor card** (blank = primary contact), and **Organization portal users** (org admin or viewer). The person needs a portal login whose contact is linked to this organization (Settings → Portal Users).
+- Settings → Portal Users: Organization column, **Link org** / **Unlink** (writes `contacts.organization_id`, not Home Org), and **View as user**. The same **View as user** button is on a contact page when that contact has a portal login, and on an organization page when a linked portal user exists.
+- Customer portal, **Organization**: members, reporting, and settings (card, copy-only sign-up links, org roles). It appears only for a portal user linked to a Kingdom Partner. A viewer can look. An org admin can edit the logo and description and change roles. The public directory updates as soon as they save. A missing logo shows `/assets/sponsors/placeholder.svg`.
+- View-as banner on the portal: **Viewing as &lt;name&gt; - Exit**. The session lasts 15 minutes, cannot save or pay, and payment responses are masked to the last 4. Start and stop are activity rows `portal_view_as_start` and `portal_view_as_stop`.
 
-Client version is `2.9.1`.
+Client version is `2.9.2`.
 
 ## Tests
 
 ```bash
 cd server
 node tests/home-org.test.js          # always, no database
+node tests/org-portal.test.js        # portal picker builder, reports, card edit, view-as
 node tests/invoices.test.js          # existing invoice tests
 node scripts/check-sql-safety.js
 node --check src/index.js
@@ -176,7 +213,9 @@ cd client
 npm run build
 ```
 
-`home-org.test.js` covers assignment and history, `organization_id` left unchanged, tag sync, signup slug vs code, flag off, no overwrite of a different Home Org, same-org use count without a new history row, import dry run vs commit, bank-note rejection, a repeatable migration with no `DROP` / `DELETE FROM`, default-org fallback (including a paused default, which is not used), a picker choice overriding the link, keeping the pre-selected sponsor on the link, and the public directory returning only active public partners with safe fields.
+`home-org.test.js` covers assignment and history, `organization_id` left unchanged, tag sync, signup slug vs code, flag off, no overwrite of a different Home Org, same-org use count without a new history row, import dry run vs commit, bank-note rejection, a repeatable migration with no `DROP` / `DELETE FROM` (including `003_org_portal_sponsors`), default-org fallback (including a paused default, which is not used), a picker choice overriding the link, the portal registration body (blank sponsor kept, omitted sponsor left off), keeping the pre-selected sponsor on the link, and the public directory returning only active public partners with safe fields.
+
+`org-portal.test.js` covers report math, report permission and flag off, designated card edit versus a non-designated viewer, rejected extra fields and logo URL, upload type and size limits, org member isolation, org admin versus viewer, portal user link and unlink, view-as permission, the read-only session, start and stop activity, and masked card and bank fields.
 
 ## Sponsor picker and Sponsors directory
 
@@ -187,7 +226,7 @@ New public endpoints (same 60/15 min IP limiter as resolve):
 - `GET /api/partners/public/options?q=` — active partners for the Give widget dropdown. Fields: `name`, `slug`, `city`, plus `default_name`.
 - `GET /api/partners/public/directory?q=` — active and public partners. Fields: `name`, `city`, `description`, `logo_url`, `signup_path`.
 
-Membership signup (`POST /api/membership/public/signup`, `signup-saved`, and `signup-intent`, including the ACH completion that reads the intent) accepts `sponsor`. Absent `sponsor` keeps the Phase 1 link/code behavior. `sponsor: ""` uses the default Home Org. A slug assigns that active partner. General donations do not send it. Portal register does not send it.
+Membership signup (`POST /api/membership/public/signup`, `signup-saved`, and `signup-intent`, including the ACH completion that reads the intent) accepts `sponsor`. Absent `sponsor` keeps the Phase 1 link/code behavior. `sponsor: ""` uses the default Home Org. A slug assigns that active partner. General donations do not send it. Portal register sends `sponsor` the same way when the flag is on.
 
 Sources: `self_select` when the member picks a different org than the link. `default_org` when they leave the picker empty and an active default exists. History is the same append-only `home_org_history` row as other Phase 1 writes, mode `if_empty` (an existing different Home Org is left alone).
 
@@ -239,17 +278,36 @@ Each card’s **Join with this sponsor** button goes to `/join?partner=<slug>`, 
 
 Before a partner appears: on their organization, Kingdom Partner card, check **Show on the public Sponsors page**, fill **Short description** and **Logo**, save, and set **City** with **Edit** → **City** → **Save**. Status must be `active`. Partners stay hidden until **Show on the public Sponsors page** is checked.
 
+## Organization portal (round 3)
+
+There is no second login. A Kingdom Partner uses the same `/portal` account. The server decides the organization from `users.contact_id` → `contacts.organization_id`. A request cannot name a different org. That organization must have a `partner_profiles` row. `contacts.home_org_id` is the member’s sponsor and does not grant this access.
+
+Who may edit the public card: `partner_profiles.card_editor_contact_id`, or `primary_contact_id` when that is null. With no `org_portal_roles` row, that person is an org admin and every other linked portal user is a viewer. An explicit `admin` or `viewer` row wins for role management. The designated editor can still edit the logo and description if a viewer row is stored for them. Only an org admin changes roles. Staff set the same role from the Kingdom Partner card (`partners.write`).
+
+Portal card saves accept only `public_description` and `logo_url`. Any other field is a 400. The logo upload allows JPEG, PNG, WEBP, and GIF up to 2 MB, checks the file bytes, and stores the file the same way as other media (`media_files` plus the storage driver). Description is plain text, tags stripped, 500 characters. Each save writes `partner_card_updated`.
+
+Member lists are contacts whose Home Org is this org. They show name, email, phone, tier, status, join date, and renewal date. They do not include card or bank numbers. Adding a member is copying the partner sign-up link. Reports attribute membership money by the member’s current Home Org and do not calculate a share. The `$2 per member per year` line is a labeled coming-soon slot with no amount.
+
+Staff reports live on Fundraising → Sponsors. `?format=csv` on each report. Revenue is gross (captured and refunded membership payments), refunds (`refund_amount`, or the full amount when a refunded row has none), and net. Failed, voided, and pending payments are excluded. New sign-ups are `home_org_history` rows that set a sponsor in the date range.
+
+View-as is separate from staff **Impersonate** (`users.impersonate`), which can still change records. View-as is a 15-minute token with `portal_view_as: true`. Writes other than `POST /api/portal/view-as/stop` return 403. JSON responses mask card and account numbers to `••••` plus the last 4, keep expiry as month/year, and omit routing numbers, CVV, and payment or vault tokens. The response never includes a password.
+
 ## Deferred
 
 Not built, and no tables were added for them:
 
-- Commissions, membership years, sponsor columns on subscriptions, grants, channels, partner dashboard, `partner_org_users`, LMS cohorts
-- Partner invite email. Join-form sponsor choice uses `self_select`; there is still no picker on portal register or on a contact’s own profile
+- Commissions, a 10% sponsor share, payouts, and the automatic $2 per member per year. Staff and sponsors work the share out by hand. The portal only labels that credit as coming soon.
+- Sponsor columns on subscriptions, grants, channels, a separate partner login, LMS cohorts
+- Partner invite email. Join-form and portal-register sponsor choice use `self_select` or `default_org`. There is still no picker on a contact’s own profile.
+- Creating sign-up links stays on the staff Kingdom Partner card. The org portal can copy them.
+- Organizations that are not Kingdom Partners keep today’s invoice and document portal. They do not get the member list.
 - The Sponsors directory does not hide a public partner whose signup links are all disabled. The button still uses `/join?partner=<slug>`; the widget pre-selects that sponsor only when public resolve succeeds
-- Public sponsor lists are capped at 500 rows
-- Saved segments or reports
+- Public sponsor lists are capped at 500 rows. Staff and org lists are paged.
+- One Home Org per member. Orgs see name, email, phone, and status. No comments.
+- Saved segments beyond the three sponsor reports
 - Mobile API `home_org_id` (the mobile payload is unchanged)
 - Widening `tags.name`
 - Running migrations automatically on server boot
 - A visible settings toggle
 - Charging, email, or SMS changes. Signup attribution runs only after a successful portal registration or a captured membership charge, and a failure there does not fail the signup or the payment
+- A primary contact is not given a portal login automatically. Until Settings → Portal Users links that contact, and that contact’s organization is this org, they cannot open the sponsor section.

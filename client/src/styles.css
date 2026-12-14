@@ -272,3 +272,73 @@ body { font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; background
   }
   .portal-header-actions { align-self: flex-end; }
 }
+
+/* Shared sponsor card — public directory and the portal self-edit preview. */
+.kc-sponsor-card {
+  background: #fff;
+  border: 1px solid #e6e1d8;
+  border-radius: 12px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  max-width: 360px;
+}
+.kc-sponsor-card__media {
+  aspect-ratio: 16 / 10;
+  object-fit: cover;
+  width: 100%;
+  background: #eceae4;
+  display: block;
+}
+.kc-sponsor-card__media--placeholder { object-fit: contain; }
+.kc-sponsor-card__body { padding: 16px 18px 18px; display: flex; flex-direction: column; gap: 6px; }
+.kc-sponsor-card__title { font-size: 1.05rem; font-weight: 700; margin: 0; }
+.kc-sponsor-card__city { margin: 0; font-size: 0.75rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: #6b655c; }
+.kc-sponsor-card__text { margin: 0; color: #4d483f; font-size: 0.95rem; }
+
+.kc-view-as-banner {
+  background: #8a4b08;
+  color: #fff;
+  padding: 10px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-weight: 700;
+}
+.kc-view-as-banner button {
+  background: transparent;
+  border: 0;
+  color: #fff;
+  font: inherit;
+  font-weight: 700;
+  padding: 0;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.kc-sponsor-picker { position: relative; }
+.kc-sponsor-picker__list {
+  position: absolute;
+  z-index: 20;
+  left: 0;
+  right: 0;
+  top: 100%;
+  margin: 4px 0 0;
+  padding: 4px;
+  list-style: none;
+  background: #fff;
+  border: 1px solid #d9d3c8;
+  border-radius: 8px;
+  max-height: 220px;
+  overflow: auto;
+}
+.kc-sponsor-picker__list button {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+}
+.kc-sponsor-picker__list button:hover { background: #f4f1eb; }

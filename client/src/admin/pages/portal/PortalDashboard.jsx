@@ -10,6 +10,7 @@ export default function PortalDashboard() {
   const [donations, setDonations] = useState({ rows: [], total: 0 });
   const [membership, setMembership] = useState([]);
   const [eventRegs, setEventRegs] = useState([]);
+  const [sponsor, setSponsor] = useState(null);
 
   useEffect(() => {
     api.get('/portal/me').then((r) => setMe(r.data)).catch(() => {});
@@ -17,6 +18,7 @@ export default function PortalDashboard() {
     api.get('/portal/donations').then((r) => setDonations(r.data)).catch(() => {});
     api.get('/portal/membership').then((r) => setMembership(r.data.rows || [])).catch(() => {});
     api.get('/portal/event-registrations').then((r) => setEventRegs(r.data.rows || [])).catch(() => {});
+    api.get('/portal/org').then((r) => setSponsor(r.data?.visible ? r.data : null)).catch(() => setSponsor(null));
   }, []);
 
   const fmt = (n) => `$${Number(n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -39,6 +41,21 @@ export default function PortalDashboard() {
     <div>
       <h3 className="fw-bolder mb-1">Welcome back{me?.contact?.first_name ? `, ${me.contact.first_name}` : ''}.</h3>
       <p className="text-muted">Here's a snapshot of your giving and membership.</p>
+
+      {sponsor && (
+        <div className="card mb-3">
+          <div className="card-body d-flex flex-wrap justify-content-between align-items-center gap-2">
+            <div>
+              <small className="text-muted text-uppercase fw-bold">Sponsor</small>
+              <div className="fw-bold">{sponsor.organization?.name}</div>
+              <div className="small text-muted">
+                {sponsor.counts?.members || 0} members with this Home Org · {sponsor.counts?.new_this_month || 0} new this month
+              </div>
+            </div>
+            <Link to="/portal/organization" className="btn btn-sm btn-light">Open organization</Link>
+          </div>
+        </div>
+      )}
 
       <div className="row g-3 mt-1">
         <div className="col-md-4">

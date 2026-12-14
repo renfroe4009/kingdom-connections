@@ -2,8 +2,9 @@
 // Customer-facing portal layout
 // Shown for users with role 'portal' (or admin, which bypasses).
 // =============================================================================
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
+import api from '../../api/client.js';
 import { useAuth } from '../../auth/AuthContext.jsx';
 import BrandMark from './BrandMark.jsx';
 import LearningDrawer from './LearningDrawer.jsx';
@@ -34,11 +35,22 @@ const navItems = [
 
 function PortalLayoutInner() {
   useAdminTheme();
-  const { user, logout } = useAuth();
+  const { user, logout, impersonating, exitPortalViewAs } = useAuth();
   const nav = useNavigate();
   const { confirm, dialog: confirmDialog } = useConfirm();
   const { isSectionEnabled } = useModuleConfig();
   const [learningOpen, setLearningOpen] = useState(false);
+  const [orgNav, setOrgNav] = useState(false);
+  const viewAs = !!impersonating?.portal_view_as;
+  const viewAsName = [impersonating?.first_name, impersonating?.last_name].filter(Boolean).join(' ') || impersonating?.email || 'this user';
+
+  useEffect(() => {
+    let cancelled = false;
+    api.get('/portal/org')
+      .then(({ data }) => { if (!cancelled) setOrgNav(!!data?.visible); })
+      .catch(() => { if (!cancelled) setOrgNav(false); });
+    return () => { cancelled = true; };
+  }, []);
 
   async function doLogout() {
     if (!(await confirm('Sign out of the portal?', { danger: false, confirmLabel: 'Sign Out' }))) return;
@@ -48,9 +60,17 @@ function PortalLayoutInner() {
 
   const initials = `${user?.first_name?.[0] || ''}${user?.last_name?.[0] || ''}` || user?.email?.[0]?.toUpperCase() || '?';
   const visibleNavItems = navItems.filter((n) => !n.key || isSectionEnabled(n.key));
+  if (orgNav) {
+    visibleNavItems.push({ to: '/portal/organization', label: 'Organization', icon: 'solar:buildings-2-line-duotone' });
+  }
 
   return (
     <div style={{ minHeight: '100vh', background: '#F8F5EF' }}>
+      {viewAs && (
+        <div className="kc-view-as-banner" role="status">
+          Viewing as {viewAsName} - <button type="button" onClick={exitPortalViewAs}>Exit</button>
+        </div>
+      )}
       {/* Top bar */}
       <header className="bg-white shadow-sm" style={{ borderBottom: '1px solid #F0C8B0' }}>
         <div className="container py-2 py-sm-3 portal-header-row d-flex align-items-center justify-content-between" style={{ maxWidth: 1200 }}>

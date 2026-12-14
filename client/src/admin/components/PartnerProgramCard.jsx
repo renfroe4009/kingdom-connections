@@ -3,6 +3,51 @@ import api from '../../api/client.js';
 import MediaPickerModal from '../../components/MediaPickerModal.jsx';
 import { toast } from '../../components/Toast.jsx';
 import { parseApiError } from '../../utils/apiError.js';
+import ViewAsUserButton from './ViewAsUserButton.jsx';
+
+function ContactLookup({ id, label, value, selectedLabel, onChange }) {
+  const [query, setQuery] = useState('');
+  const [open, setOpen] = useState(false);
+  const [rows, setRows] = useState([]);
+  useEffect(() => {
+    if (!open) return undefined;
+    const handle = window.setTimeout(() => {
+      api.get('/contacts', { params: { q: query, pageSize: 20 } })
+        .then((r) => setRows(r.data.rows || []))
+        .catch(() => setRows([]));
+    }, 200);
+    return () => window.clearTimeout(handle);
+  }, [open, query]);
+  return (
+    <div className="kc-sponsor-picker">
+      <label className="form-label small" htmlFor={id}>{label}</label>
+      <div className="d-flex gap-2">
+        <input
+          id={id}
+          className="form-control form-control-sm"
+          placeholder="Type to search contacts"
+          value={open ? query : (selectedLabel || '')}
+          onFocus={() => { setOpen(true); setQuery(''); }}
+          onChange={(e) => { setQuery(e.target.value); setOpen(true); }}
+          onBlur={() => window.setTimeout(() => setOpen(false), 150)}
+        />
+        {value && <button type="button" className="btn btn-sm btn-light" onClick={() => onChange(null, '')}>Clear</button>}
+      </div>
+      {open && (
+        <ul className="kc-sponsor-picker__list" role="listbox">
+          {rows.map((row) => (
+            <li key={row.id}>
+              <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => { onChange(row.id, `${row.first_name || ''} ${row.last_name || ''}`.trim()); setOpen(false); }}>
+                {row.first_name} {row.last_name}{row.email ? ` · ${row.email}` : ''}
+              </button>
+            </li>
+          ))}
+          {rows.length === 0 && <li className="text-muted px-2 py-1">No matching contacts</li>}
+        </ul>
+      )}
+    </div>
+  );
+}
 
 const API_ORIGIN = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
 function resolveLogoUrl(url) {
@@ -41,7 +86,12 @@ export default function PartnerProgramCard({ organizationId, canWrite }) {
     public_description: '',
     logo_url: '',
     is_default_home_org: false,
+    primary_contact_id: '',
+    card_editor_contact_id: '',
   });
+  const [primaryLabel, setPrimaryLabel] = useState('');
+  const [editorLabel, setEditorLabel] = useState('');
+  const [portalUsers, setPortalUsers] = useState([]);
   const [linkForm, setLinkForm] = useState({ label: '', code: '' });
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
@@ -68,7 +118,11 @@ export default function PartnerProgramCard({ organizationId, canWrite }) {
         public_description: p.public_description || '',
         logo_url: p.logo_url || '',
         is_default_home_org: p.is_default_home_org === 1 || p.is_default_home_org === true,
+        primary_contact_id: p.primary_contact_id || '',
+        card_editor_contact_id: p.card_editor_contact_id || '',
       });
+      setPrimaryLabel(p.primary_contact_name || (p.primary_contact_id ? `Contact #${p.primary_contact_id}` : ''));
+      setEditorLabel(p.effective_card_editor_name || (p.card_editor_contact_id ? `Contact #${p.card_editor_contact_id}` : ''));
     }
   }
 
@@ -81,6 +135,15 @@ export default function PartnerProgramCard({ organizationId, canWrite }) {
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [organizationId]);
+
+  useEffect(() => {
+    if (!profile) return undefined;
+    let cancelled = false;
+    api.get(`/partners/${organizationId}/portal-users`, { params: { pageSize: 50 } })
+      .then(({ data }) => { if (!cancelled) setPortalUsers(data.rows || []); })
+      .catch(() => { if (!cancelled) setPortalUsers([]); });
+    return () => { cancelled = true; };
+  }, [organizationId, profile]);
 
   function body() {
     const payload = {
@@ -96,6 +159,8 @@ export default function PartnerProgramCard({ organizationId, canWrite }) {
       public_description: form.public_description || null,
       logo_url: form.logo_url || null,
       is_default_home_org: !!form.is_default_home_org,
+      primary_contact_id: form.primary_contact_id ? Number(form.primary_contact_id) : null,
+      card_editor_contact_id: form.card_editor_contact_id ? Number(form.card_editor_contact_id) : null,
     };
     if (form.slug) payload.slug = form.slug;
     if (form.signup_code) payload.signup_code = form.signup_code;
@@ -183,6 +248,32 @@ export default function PartnerProgramCard({ organizationId, canWrite }) {
               <label className="form-label small">Primary contact name</label>
               <input className="form-control form-control-sm" value={form.primary_contact_name} onChange={(e) => setForm({ ...form, primary_contact_name: e.target.value })} />
             </div>
+            <div className="col-md-6">
+              <ContactLookup
+                id="primaryContactRecord"
+                label="Primary contact record"
+                value={form.primary_contact_id}
+                selectedLabel={primaryLabel}
+                onChange={(id, name) => {
+                  setForm({ ...form, primary_contact_id: id || '' });
+                  setPrimaryLabel(name || '');
+                }}
+              />
+              <p className="form-text">Leave the card editor blank to use this person.</p>
+            </div>
+            <div className="col-md-6">
+              <ContactLookup
+                id="cardEditor"
+                label="Who may edit the sponsor card"
+                value={form.card_editor_contact_id}
+                selectedLabel={editorLabel}
+                onChange={(id, name) => {
+                  setForm({ ...form, card_editor_contact_id: id || '' });
+                  setEditorLabel(name || '');
+                }}
+              />
+              <p className="form-text">Blank uses the primary contact. They need a portal login whose contact is linked to this organization.</p>
+            </div>
             <div className="col-md-4">
               <label className="form-label small">Title</label>
               <input className="form-control form-control-sm" value={form.primary_contact_title} onChange={(e) => setForm({ ...form, primary_contact_title: e.target.value })} />
@@ -262,6 +353,7 @@ export default function PartnerProgramCard({ organizationId, canWrite }) {
             <dt className="col-4">Code</dt><dd className="col-8">{profile.signup_code}</dd>
             <dt className="col-4">Sponsors page</dt><dd className="col-8">{profile.is_public ? 'Public' : 'Hidden'}</dd>
             <dt className="col-4">Default Home Org</dt><dd className="col-8">{profile.is_default_home_org ? 'Yes' : 'No'}</dd>
+            <dt className="col-4">Card editor</dt><dd className="col-8">{profile.effective_card_editor_name || 'Primary contact'}</dd>
             {profile.public_description ? <><dt className="col-4">Description</dt><dd className="col-8">{profile.public_description}</dd></> : null}
           </dl>
         )}
@@ -311,6 +403,46 @@ export default function PartnerProgramCard({ organizationId, canWrite }) {
                 </div>
               </form>
             )}
+          </div>
+        )}
+        {profile && (
+          <div className="mt-3">
+            <div className="small text-muted text-uppercase fw-bold mb-1">Organization portal users</div>
+            <p className="small text-muted">Org admins can edit the public card and these roles. Viewers can only view. Staff can set the role here.</p>
+            <div className="table-responsive">
+              <table className="table table-sm align-middle mb-0">
+                <thead><tr><th>Person</th><th>Role</th><th></th></tr></thead>
+                <tbody>
+                  {portalUsers.map((user) => (
+                    <tr key={user.id}>
+                      <td>{user.name || user.email}<div className="small text-muted">{user.email}</div></td>
+                      <td>
+                        {canWrite ? (
+                          <select
+                            className="form-select form-select-sm"
+                            value={user.explicit_role || user.role}
+                            onChange={async (e) => {
+                              try {
+                                await api.put(`/partners/${organizationId}/portal-users/${user.id}`, { role: e.target.value });
+                                const { data } = await api.get(`/partners/${organizationId}/portal-users`, { params: { pageSize: 50 } });
+                                setPortalUsers(data.rows || []);
+                              } catch (error) {
+                                setErr(parseApiError(error, 'Could not update that role'));
+                              }
+                            }}
+                          >
+                            <option value="admin">Org admin</option>
+                            <option value="viewer">Viewer</option>
+                          </select>
+                        ) : (user.role === 'admin' ? 'Org admin' : 'Viewer')}
+                      </td>
+                      <td className="text-end"><ViewAsUserButton userId={user.id} className="btn btn-sm btn-light" /></td>
+                    </tr>
+                  ))}
+                  {portalUsers.length === 0 && <tr><td colSpan="3" className="text-muted">No portal users are linked to this organization yet. Link one from Settings → Portal Users.</td></tr>}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
       </div>

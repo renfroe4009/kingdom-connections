@@ -6,6 +6,7 @@ const crypto = require('crypto');
 const { db } = require('../db');
 const { logActivity } = require('../services/activity');
 const { isMfaEnabledOrgWide, permissionsRequireMfa, getMfaStatus } = require('../services/mfa');
+const { applyViewAsGuard } = require('../services/viewAs');
 
 // JWT_SECRET is required — no fallback. We previously fell back to 'dev-secret'
 // which meant any reader of this file could forge tokens for any user. Refuse
@@ -94,9 +95,14 @@ async function loadUserFromRequest(req) {
   if (tokenEpoch !== user.token_epoch) return { user: null, reason: 'invalid_token' };
   delete user.token_epoch;
 
-  // When impersonating, expose the real caller's ID for audit trails
+  // When impersonating, expose the real caller's ID for audit trails.
+  // portal_view_as is the read-only support session (not staff impersonation).
   if (decoded.impersonating_as) {
     user.impersonated_by = decoded.sub;
+  }
+  if (decoded.portal_view_as) {
+    user.portal_view_as = true;
+    user.view_as_readonly = true;
   }
 
   // Load permissions
@@ -134,6 +140,7 @@ async function requireAuth(req, res, next) {
     req.user = user;
     req.jti = jti;
     req.tokenExp = exp;
+    if (applyViewAsGuard(req, res)) return;
     next();
   } catch (err) {
     next(err);
@@ -146,13 +153,14 @@ async function requireAuth(req, res, next) {
 // body). Sets req.user when a valid session is present; otherwise leaves
 // it undefined and calls next() regardless — never rejects the request
 // itself. The route is responsible for deciding what "no session" means.
-async function tryAuth(req, _res, next) {
+async function tryAuth(req, res, next) {
   try {
     const { user, jti, exp } = await loadUserFromRequest(req);
     if (user) {
       req.user = user;
       req.jti = jti;
       req.tokenExp = exp;
+      if (applyViewAsGuard(req, res)) return;
     }
     next();
   } catch (err) {

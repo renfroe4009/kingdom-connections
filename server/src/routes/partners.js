@@ -37,6 +37,7 @@ const profileSchema = z.object({
   public_description: z.string().max(500).nullable().optional(),
   logo_url: z.string().max(500).nullable().optional(),
   is_default_home_org: z.boolean().optional(),
+  card_editor_contact_id: z.number().int().positive().nullable().optional(),
 });
 
 const linkSchema = z.object({

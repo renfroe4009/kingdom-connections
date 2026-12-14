@@ -19,6 +19,8 @@ const { wontRenewSql } = require('../services/membershipTerms');
 const { passwordSchema, hashPassword, isPasswordBreached, BCRYPT_COST } = require('../services/passwordPolicy');
 const { notifyMemberChange } = require('../services/ppWebhooks');
 const homeOrg = require('../services/homeOrg');
+const { logActivity } = require('../services/activity');
+const { paging } = require('../services/orgAccess');
 
 // Require the user to be in the 'portal' role (in addition to an admin bypass)
 function requirePortal(req, res, next) {
@@ -39,20 +41,113 @@ async function getScope(user) {
 
 // ---------- /api/portal/admin (internal users managing portal accounts) ----------
 
-router.get('/admin/users', requireAuth, requirePermission('portal.manage'), async (_req, res, next) => {
+router.get('/admin/users', requireAuth, requirePermission('portal.manage'), async (req, res, next) => {
   try {
-    const [rows] = await db.query(
-      `SELECT u.id, u.email, u.first_name, u.last_name, u.is_active, u.contact_id, u.last_login_at,
-              CONCAT_WS(' ', c.first_name, c.last_name) AS linked_contact_name,
-              o.name AS organization_name
+    const { page, pageSize, offset } = paging(req.query, { defaultSize: 50, max: 100 });
+    const where = ["r.name = 'portal'"];
+    const params = {};
+    if (req.query.contact_id) {
+      where.push('u.contact_id = :contactId');
+      params.contactId = Number(req.query.contact_id);
+    }
+    if (req.query.organization_id) {
+      where.push('c.organization_id = :organizationId');
+      params.organizationId = Number(req.query.organization_id);
+    }
+    const q = String(req.query.q || '').trim().slice(0, 80);
+    if (q) {
+      where.push("(u.email LIKE :q OR c.first_name LIKE :q OR c.last_name LIKE :q OR o.name LIKE :q)");
+      params.q = `%${q.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
+    }
+    const whereSql = where.join(' AND ');
+    const [[{ total }]] = await db.query(
+      `SELECT COUNT(*) AS total
          FROM users u
          JOIN user_roles ur ON ur.user_id = u.id
-         JOIN roles r       ON r.id = ur.role_id
-         LEFT JOIN contacts c      ON c.id = u.contact_id
+         JOIN roles r ON r.id = ur.role_id
+         LEFT JOIN contacts c ON c.id = u.contact_id
          LEFT JOIN organizations o ON o.id = c.organization_id
-        WHERE r.name = 'portal'
-        ORDER BY u.created_at DESC`);
-    res.json({ rows });
+        WHERE ${whereSql}`,
+      params
+    );
+    const [rows] = await db.query(
+      `SELECT /* portal-admin-users */ u.id, u.email, u.first_name, u.last_name, u.is_active,
+              u.contact_id, u.last_login_at,
+              CONCAT_WS(' ', c.first_name, c.last_name) AS linked_contact_name,
+              c.organization_id, o.name AS organization_name
+         FROM users u
+         JOIN user_roles ur ON ur.user_id = u.id
+         JOIN roles r ON r.id = ur.role_id
+         LEFT JOIN contacts c ON c.id = u.contact_id
+         LEFT JOIN organizations o ON o.id = c.organization_id
+        WHERE ${whereSql}
+        ORDER BY u.created_at DESC, u.id DESC
+        LIMIT ${pageSize} OFFSET ${offset}`,
+      params
+    );
+    res.json({ rows, page, pageSize, total: Number(total || 0) });
+  } catch (err) { next(err); }
+});
+
+const linkOrgSchema = z.object({
+  organization_id: z.number().int().positive().nullable(),
+});
+
+router.patch('/admin/users/:id/organization', requireAuth, requirePermission('portal.manage'), async (req, res, next) => {
+  try {
+    if (!(await homeOrg.homeOrgReady())) return res.status(404).json({ error: 'Not found' });
+    const userId = Number(req.params.id);
+    const body = linkOrgSchema.parse(req.body || {});
+    const [[user]] = await db.query(
+      `SELECT /* portal-user-contact */ u.id, u.email, u.contact_id, c.organization_id
+         FROM users u
+         JOIN user_roles ur ON ur.user_id = u.id
+         JOIN roles r ON r.id = ur.role_id AND r.name = 'portal'
+         LEFT JOIN contacts c ON c.id = u.contact_id
+        WHERE u.id = :id`,
+      { id: userId }
+    );
+    if (!user) return res.status(404).json({ error: 'Portal user not found' });
+    if (!user.contact_id) {
+      return res.status(400).json({ error: 'This portal user has no contact. Invite them from a contact first.' });
+    }
+    let orgName = null;
+    if (body.organization_id != null) {
+      const [[org]] = await db.query(
+        'SELECT id, name FROM organizations WHERE id = :id',
+        { id: body.organization_id }
+      );
+      if (!org) return res.status(400).json({ error: 'Organization not found' });
+      orgName = org.name;
+    }
+    await db.query(
+      'UPDATE contacts SET organization_id = :orgId WHERE id = :id',
+      { orgId: body.organization_id, id: user.contact_id }
+    );
+    const activityOrgId = body.organization_id || user.organization_id || null;
+    await logActivity({
+      userId: req.user.id,
+      entityType: activityOrgId ? 'organization' : 'user',
+      entityId: activityOrgId || user.id,
+      action: body.organization_id ? 'portal_user_org_linked' : 'portal_user_org_unlinked',
+      description: body.organization_id
+        ? `Linked portal user ${user.email} to ${orgName}`
+        : `Unlinked portal user ${user.email} from their organization`,
+      meta: {
+        portal_user_id: user.id,
+        contact_id: user.contact_id,
+        from_organization_id: user.organization_id || null,
+        to_organization_id: body.organization_id,
+      },
+      required: true,
+    });
+    res.json({
+      ok: true,
+      id: user.id,
+      contact_id: user.contact_id,
+      organization_id: body.organization_id,
+      organization_name: orgName,
+    });
   } catch (err) { next(err); }
 });
 
@@ -179,6 +274,7 @@ const registerSchema = z.object({
   phone:      z.string().optional().nullable(),
   partner:    z.string().max(80).optional().nullable(),
   code:       z.string().max(32).optional().nullable(),
+  sponsor:    z.string().max(80).optional().nullable(),
 });
 
 router.post('/register', registerLimiter, async (req, res, next) => {
@@ -232,9 +328,10 @@ router.post('/register', registerLimiter, async (req, res, next) => {
       { uid: userId }
     );
 
-    if (d.partner || d.code) {
+    const attribution = homeOrg.buildRegistrationAttribution(req.body || {});
+    if (attribution) {
       try {
-        await homeOrg.attributeSignup({ contactId, partner: d.partner, code: d.code, userId });
+        await homeOrg.attributeSignup({ contactId, userId, ...attribution });
       } catch (_err) { /* attribution must not fail registration */ }
     }
 

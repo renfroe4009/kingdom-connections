@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 400" role="img" aria-label="Placeholder logo">
+  <rect width="640" height="400" fill="#e7e4de"/>
+  <rect x="196" y="118" width="248" height="176" rx="16" fill="#f7f6f3" stroke="#b7b1a6" stroke-width="4"/>
+  <circle cx="270" cy="186" r="28" fill="#d5d0c6"/>
+  <path d="M220 270l62-58 40 36 28-24 70 46" fill="none" stroke="#b7b1a6" stroke-width="8" stroke-linejoin="round"/>
+  <text x="320" y="332" text-anchor="middle" font-family="Georgia, serif" font-size="22" fill="#6f6a62">Placeholder</text>
+</svg>

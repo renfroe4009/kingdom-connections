@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { NavLink, Outlet, useNavigate, Link, useLocation } from 'react-router-dom';
+import FundraisingTabs from './FundraisingTabs.jsx';
 import { useAuth } from '../../auth/AuthContext.jsx';
 import { useTheme } from '../../theme/ThemeContext.jsx';
 import BrandMark from './BrandMark.jsx';
@@ -533,6 +534,7 @@ function AppLayoutInner() {
             </header>
 
             <main style={{ padding: '24px 8px' }}>
+              {activeSectionKey === 'fundraising' && <FundraisingTabs />}
               <Outlet />
             </main>
           </div>

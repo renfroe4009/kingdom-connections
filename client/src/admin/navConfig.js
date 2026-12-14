@@ -87,7 +87,7 @@ export const SECTIONS = [
   },
   {
     key: 'fundraising', label: 'Fundraising', icon: 'solar:heart-line-duotone',
-    matchPrefixes: ['/admin/donations', '/admin/pledges', '/admin/membership', '/admin/events', '/admin/volunteers'],
+    matchPrefixes: ['/admin/donations', '/admin/pledges', '/admin/membership', '/admin/events', '/admin/volunteers', '/admin/fundraising'],
     items: [
       { to: '/admin/donations',       label: 'Donations',        icon: 'solar:hand-heart-line-duotone', perm: 'donations.read' },
       { to: '/admin/pledges',         label: 'Pledges',          icon: 'solar:calendar-mark-line-duotone', perm: 'donations.read' },
