@@ -1,0 +1,680 @@
+// =============================================================================
+// Phase A feed and follow.
+//
+// A member has one Home Org (contacts.home_org_id) and may follow other
+// public Kingdom Partners. A follow does not change Home Org, does not write
+// home_org_history, and does not expose that org's members. The member feed
+// is published posts from the Home Org, from followed public orgs, and from
+// Kingdom Connections (scope global). KC hide wins over the org's published
+// flag. Nothing here is one row per member.
+// =============================================================================
+
+const { db } = require('../db');
+
+const POST_TYPES = ['prayer', 'class', 'announcement'];
+const ORG_STATUSES = ['published', 'unpublished'];
+const IMAGE_MIMES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+const IMAGE_MAX_BYTES = 8 * 1024 * 1024;
+const TITLE_MAX = 200;
+const BODY_MAX = 8000;
+const LINK_MAX = 500;
+const FEED_DEFAULT = 20;
+const FEED_MAX = 50;
+const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const GLOBAL_SOURCE = 'Kingdom Connections';
+
+function httpError(status, message) {
+  const err = new Error(message);
+  err.status = status;
+  return err;
+}
+
+function canAuthorPosts(access) {
+  return !!(access && access.ok && access.role === 'admin');
+}
+
+function feedLimit(raw) {
+  const n = parseInt(raw, 10);
+  if (!Number.isFinite(n) || n < 1) return FEED_DEFAULT;
+  return Math.min(FEED_MAX, n);
+}
+
+function stamp(value) {
+  return String(value == null ? '' : value).slice(0, 19);
+}
+
+function encodeCursor(row) {
+  return Buffer.from(`${stamp(row.published_at)}|${Number(row.id)}`, 'utf8').toString('base64url');
+}
+
+function decodeCursor(raw) {
+  if (raw == null || raw === '') return null;
+  let text = '';
+  try {
+    text = Buffer.from(String(raw), 'base64url').toString('utf8');
+  } catch (_err) {
+    return null;
+  }
+  const match = text.match(/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\|(\d+)$/);
+  if (!match) return null;
+  return { t: match[1], id: Number(match[2]) };
+}
+
+function readCursor(raw) {
+  if (raw == null || raw === '') return null;
+  const decoded = decodeCursor(raw);
+  if (!decoded) throw httpError(400, 'Invalid cursor');
+  return decoded;
+}
+
+function readPostType(raw) {
+  if (raw == null || raw === '') return null;
+  const type = String(raw);
+  if (!POST_TYPES.includes(type)) throw httpError(400, 'Type must be prayer, class, or announcement.');
+  return type;
+}
+
+function assertSlug(raw) {
+  const slug = String(raw || '').trim().toLowerCase();
+  if (!SLUG_RE.test(slug) || slug.length > 80) throw httpError(400, 'Unknown sponsor.');
+  return slug;
+}
+
+function sanitizeTitle(value) {
+  const text = String(value == null ? '' : value).replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
+  if (!text) throw httpError(400, 'Title is required');
+  if (text.length > TITLE_MAX) throw httpError(400, `Title must be ${TITLE_MAX} characters or fewer.`);
+  return text;
+}
+
+function sanitizeBody(value) {
+  const text = String(value == null ? '' : value)
+    .replace(/\r\n/g, '\n')
+    .replace(/<[^>]*>/g, '')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  if (!text) throw httpError(400, 'Body is required');
+  if (text.length > BODY_MAX) throw httpError(400, `Body must be ${BODY_MAX} characters or fewer.`);
+  return text;
+}
+
+function cleanPostLink(value) {
+  if (value == null || String(value).trim() === '') return null;
+  const raw = String(value).trim();
+  if (raw.length > LINK_MAX) throw httpError(400, `Link must be ${LINK_MAX} characters or fewer.`);
+  if (/^\/(?!\/)/.test(raw)) return raw;
+  let parsed;
+  try { parsed = new URL(raw); } catch (_err) {
+    throw httpError(400, 'Link must be an http(s) URL or a path on this site.');
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw httpError(400, 'Link must be an http(s) URL or a path on this site.');
+  }
+  return raw;
+}
+
+function assertPostImage({ size, detectedMime }) {
+  const bytes = Number(size || 0);
+  if (!bytes) throw httpError(400, 'Empty upload');
+  if (bytes > IMAGE_MAX_BYTES) throw httpError(400, 'Image must be 8 MB or smaller.');
+  if (!IMAGE_MIMES.includes(detectedMime)) {
+    throw httpError(400, 'Image must be a JPEG, PNG, WEBP, or GIF.');
+  }
+}
+
+function audienceForMember({ homeOrgId, followOrgIds }) {
+  const home = homeOrgId == null || homeOrgId === '' ? null : Number(homeOrgId);
+  const follows = [];
+  const seen = new Set();
+  for (const id of followOrgIds || []) {
+    const n = Number(id);
+    if (!n || (home && n === home) || seen.has(n)) continue;
+    seen.add(n);
+    follows.push(n);
+  }
+  return { homeOrgId: home || null, followOrgIds: follows };
+}
+
+function isHidden(row) {
+  return Number(row.kc_hidden) === 1 || row.kc_hidden === true;
+}
+
+function isPublished(row) {
+  return row.org_status === 'published';
+}
+
+function rowVisible(row, audience) {
+  if (!row || !isPublished(row) || isHidden(row)) return false;
+  if (row.scope === 'global' || row.organization_id == null) return row.scope === 'global';
+  const orgId = Number(row.organization_id);
+  if (audience.homeOrgId && orgId === audience.homeOrgId) return true;
+  if (!audience.followOrgIds.includes(orgId)) return false;
+  if (row.is_public != null && Number(row.is_public) !== 1) return false;
+  if (row.partner_status && row.partner_status !== 'active') return false;
+  return true;
+}
+
+function compareNewest(a, b) {
+  const ta = stamp(a.published_at);
+  const tb = stamp(b.published_at);
+  if (ta !== tb) return ta < tb ? 1 : -1;
+  return Number(b.id) - Number(a.id);
+}
+
+function isStrictlyOlder(row, cursor) {
+  const t = stamp(row.published_at);
+  if (t < cursor.t) return true;
+  if (t > cursor.t) return false;
+  return Number(row.id) < Number(cursor.id);
+}
+
+function shapeFeedItem(row) {
+  const global = row.scope === 'global';
+  return {
+    id: Number(row.id),
+    type: row.post_type,
+    title: row.title,
+    body: row.body,
+    image_url: row.image_url || null,
+    link_url: row.link_url || null,
+    published_at: stamp(row.published_at),
+    source: {
+      kind: global ? 'kingdom_connections' : 'organization',
+      name: global ? GLOBAL_SOURCE : (row.organization_name || 'Organization'),
+      logo_url: global ? null : (row.logo_url || null),
+    },
+  };
+}
+
+function shapeManagedPost(row) {
+  return {
+    ...shapeFeedItem(row),
+    org_status: row.org_status,
+    kc_hidden: isHidden(row),
+    scope: row.scope,
+    organization_id: row.organization_id == null ? null : Number(row.organization_id),
+  };
+}
+
+function composeFeed(rows, audience, { type = null, cursor = null, limit = FEED_DEFAULT } = {}) {
+  const seen = new Set();
+  const list = [];
+  for (const row of rows || []) {
+    const id = Number(row.id);
+    if (!id || seen.has(id)) continue;
+    if (type && row.post_type !== type) continue;
+    if (!rowVisible(row, audience)) continue;
+    seen.add(id);
+    list.push(row);
+  }
+  list.sort(compareNewest);
+  const pageSource = cursor ? list.filter((row) => isStrictlyOlder(row, cursor)) : list;
+  const size = feedLimit(limit);
+  const page = pageSource.slice(0, size);
+  const next = pageSource.length > size ? encodeCursor(page[page.length - 1]) : null;
+  return { rows: page.map(shapeFeedItem), next_cursor: next };
+}
+
+function followDecision({ partner, homeOrgId, contactId }) {
+  if (!contactId) {
+    return { ok: false, status: 403, error: 'A contact is required to follow an organization.' };
+  }
+  if (!partner || Number(partner.is_public) !== 1 || partner.status !== 'active') {
+    return { ok: false, status: 400, error: 'You can follow a public Kingdom Partner only.' };
+  }
+  if (homeOrgId && Number(homeOrgId) === Number(partner.organization_id)) {
+    return { ok: false, status: 400, error: 'Your Home Org is already your sponsor. Follow is for other organizations.' };
+  }
+  return { ok: true };
+}
+
+function publicFollowRow(row) {
+  return {
+    name: row.name,
+    slug: row.slug,
+    city: row.city || null,
+    logo_url: row.logo_url || null,
+  };
+}
+
+const POST_COLUMNS = `p.id, p.organization_id, p.scope, p.post_type, p.title, p.body,
+  p.image_url, p.link_url, p.org_status, p.kc_hidden, p.published_at,
+  o.name AS organization_name, pp.logo_url, pp.is_public, pp.status AS partner_status`;
+
+function cursorPredicate() {
+  return `(:cursorAt IS NULL OR p.published_at < :cursorAt OR (p.published_at = :cursorAt AND p.id < :cursorId))`;
+}
+
+function typePredicate() {
+  return `(:postType IS NULL OR p.post_type = :postType)`;
+}
+
+function branchSql(where) {
+  return `SELECT /* member-feed */ ${POST_COLUMNS}
+    FROM org_posts p
+    LEFT JOIN organizations o ON o.id = p.organization_id
+    LEFT JOIN partner_profiles pp ON pp.organization_id = p.organization_id
+   WHERE p.org_status = 'published' AND p.kc_hidden = 0
+     AND ${typePredicate()}
+     AND ${cursorPredicate()}
+     AND ${where}`;
+}
+
+function buildFeedBranches({ homeOrgId, followOrgIds, type, cursor, limit }) {
+  const size = feedLimit(limit);
+  const params = {
+    postType: type || null,
+    cursorAt: cursor ? cursor.t : null,
+    cursorId: cursor ? cursor.id : null,
+  };
+  const branches = [{
+    sql: `${branchSql("p.scope = 'global'")} ORDER BY p.published_at DESC, p.id DESC LIMIT ${size + 1}`,
+    params: { ...params },
+  }];
+  if (homeOrgId) {
+    branches.push({
+      sql: `${branchSql('p.scope = \'org\' AND p.organization_id = :homeOrgId')} ORDER BY p.published_at DESC, p.id DESC LIMIT ${size + 1}`,
+      params: { ...params, homeOrgId: Number(homeOrgId) },
+    });
+  }
+  const follows = (followOrgIds || []).map(Number).filter((id) => id && id !== Number(homeOrgId));
+  if (follows.length) {
+    const names = [];
+    const followParams = { ...params };
+    follows.forEach((id, index) => {
+      const key = `follow${index}`;
+      names.push(`:${key}`);
+      followParams[key] = id;
+    });
+    branches.push({
+      sql: `${branchSql(`p.scope = 'org' AND p.organization_id IN (${names.join(', ')}) AND pp.is_public = 1 AND pp.status = 'active'`)} ORDER BY p.published_at DESC, p.id DESC LIMIT ${size + 1}`,
+      params: followParams,
+    });
+  }
+  return { branches, limit: size };
+}
+
+async function loadActor(userId) {
+  const [[row]] = await db.query(
+    `SELECT /* feed-actor */ u.contact_id, c.home_org_id,
+            pp.slug AS home_slug, o.name AS home_name
+       FROM users u
+       LEFT JOIN contacts c ON c.id = u.contact_id
+       LEFT JOIN organizations o ON o.id = c.home_org_id
+       LEFT JOIN partner_profiles pp ON pp.organization_id = c.home_org_id
+      WHERE u.id = :id`,
+    { id: userId }
+  );
+  return {
+    contactId: row?.contact_id ? Number(row.contact_id) : null,
+    homeOrgId: row?.home_org_id ? Number(row.home_org_id) : null,
+    homeSlug: row?.home_slug || null,
+    homeName: row?.home_name || null,
+  };
+}
+
+async function loadFollowIds(contactId) {
+  if (!contactId) return [];
+  const [rows] = await db.query(
+    `SELECT /* member-follow-ids */ f.organization_id
+       FROM org_follows f
+       JOIN partner_profiles pp ON pp.organization_id = f.organization_id
+      WHERE f.contact_id = :contactId
+        AND pp.is_public = 1
+        AND pp.status = 'active'`,
+    { contactId }
+  );
+  return (rows || []).map((row) => Number(row.organization_id));
+}
+
+async function listMemberFeed({ userId, type, cursor, limit }) {
+  const kind = readPostType(type);
+  const decoded = readCursor(cursor);
+  const actor = await loadActor(userId);
+  const followOrgIds = await loadFollowIds(actor.contactId);
+  const audience = audienceForMember({ homeOrgId: actor.homeOrgId, followOrgIds });
+  const { branches, limit: size } = buildFeedBranches({
+    homeOrgId: audience.homeOrgId,
+    followOrgIds: audience.followOrgIds,
+    type: kind,
+    cursor: decoded,
+    limit,
+  });
+  const groups = await Promise.all(branches.map(async (branch) => {
+    const [rows] = await db.query(branch.sql, branch.params);
+    return rows || [];
+  }));
+  return composeFeed(groups.flat(), audience, { type: kind, cursor: decoded, limit: size });
+}
+
+async function assertStoredImage(url) {
+  const cleaned = cleanPostLink(url);
+  if (!cleaned) return null;
+  const [[row]] = await db.query(
+    'SELECT /* feed-image */ id FROM media_files WHERE file_url = :url LIMIT 1',
+    { url: cleaned }
+  );
+  if (!row) throw httpError(400, 'Upload the image before attaching it.');
+  return cleaned;
+}
+
+function normalizePostInput(body, { partial = false } = {}) {
+  const next = {};
+  if (!partial || Object.prototype.hasOwnProperty.call(body, 'type')) {
+    next.post_type = readPostType(body.type);
+    if (!next.post_type) throw httpError(400, 'Type is required');
+  }
+  if (!partial || Object.prototype.hasOwnProperty.call(body, 'title')) next.title = sanitizeTitle(body.title);
+  if (!partial || Object.prototype.hasOwnProperty.call(body, 'body')) next.body = sanitizeBody(body.body);
+  if (!partial || Object.prototype.hasOwnProperty.call(body, 'link_url')) next.link_url = cleanPostLink(body.link_url);
+  if (Object.prototype.hasOwnProperty.call(body, 'org_status')) {
+    if (!ORG_STATUSES.includes(body.org_status)) throw httpError(400, 'Status must be published or unpublished.');
+    next.org_status = body.org_status;
+  }
+  return next;
+}
+
+async function insertPost({ scope, organizationId, input, imageUrl, userId }) {
+  const [result] = await db.query(
+    `INSERT /* org-post-insert */ INTO org_posts
+       (organization_id, scope, post_type, title, body, image_url, link_url, org_status, kc_hidden, published_at, created_by)
+     VALUES
+       (:organizationId, :scope, :postType, :title, :body, :imageUrl, :linkUrl, 'published', 0, NOW(), :userId)`,
+    {
+      organizationId: organizationId || null,
+      scope,
+      postType: input.post_type,
+      title: input.title,
+      body: input.body,
+      imageUrl: imageUrl || null,
+      linkUrl: input.link_url || null,
+      userId,
+    }
+  );
+  return loadPost(result.insertId);
+}
+
+async function loadPost(id) {
+  const [[row]] = await db.query(
+    `SELECT ${POST_COLUMNS}
+       FROM org_posts p
+       LEFT JOIN organizations o ON o.id = p.organization_id
+       LEFT JOIN partner_profiles pp ON pp.organization_id = p.organization_id
+      WHERE p.id = :id`,
+    { id }
+  );
+  return row || null;
+}
+
+async function listOrgPosts(organizationId, query) {
+  const { paging } = require('./orgAccess');
+  const { page, pageSize, offset } = paging(query);
+  const type = readPostType(query.type);
+  const params = { orgId: Number(organizationId), postType: type };
+  const [[{ total }]] = await db.query(
+    `SELECT COUNT(*) AS total FROM org_posts
+      WHERE organization_id = :orgId AND scope = 'org'
+        AND (:postType IS NULL OR post_type = :postType)`,
+    params
+  );
+  const [rows] = await db.query(
+    `SELECT /* org-post-list */ ${POST_COLUMNS}
+       FROM org_posts p
+       LEFT JOIN organizations o ON o.id = p.organization_id
+       LEFT JOIN partner_profiles pp ON pp.organization_id = p.organization_id
+      WHERE p.organization_id = :orgId AND p.scope = 'org'
+        AND (:postType IS NULL OR p.post_type = :postType)
+      ORDER BY p.published_at DESC, p.id DESC
+      LIMIT ${pageSize} OFFSET ${offset}`,
+    params
+  );
+  const own = (rows || []).filter((row) => Number(row.organization_id) === Number(organizationId));
+  return {
+    rows: own.map(shapeManagedPost),
+    page,
+    pageSize,
+    total: Number(total || 0),
+  };
+}
+
+async function updateOrgPost(organizationId, postId, input, imageUrl, imageProvided) {
+  const existing = await loadPost(postId);
+  if (!existing || Number(existing.organization_id) !== Number(organizationId) || existing.scope !== 'org') {
+    throw httpError(404, 'Post not found');
+  }
+  const orgStatus = input.org_status || existing.org_status;
+  const republish = existing.org_status !== 'published' && orgStatus === 'published';
+  await db.query(
+    `UPDATE org_posts
+        SET post_type = :postType,
+            title = :title,
+            body = :body,
+            link_url = :linkUrl,
+            image_url = :imageUrl,
+            org_status = :orgStatus,
+            published_at = CASE WHEN :republish = 1 THEN NOW() ELSE published_at END
+      WHERE id = :id AND organization_id = :orgId AND scope = 'org'`,
+    {
+      postType: input.post_type || existing.post_type,
+      title: input.title || existing.title,
+      body: input.body || existing.body,
+      linkUrl: Object.prototype.hasOwnProperty.call(input, 'link_url') ? input.link_url : existing.link_url,
+      imageUrl: imageProvided ? imageUrl : existing.image_url,
+      orgStatus,
+      republish: republish ? 1 : 0,
+      id: Number(postId),
+      orgId: Number(organizationId),
+    }
+  );
+  return loadPost(postId);
+}
+
+async function listStaffPosts(query) {
+  const { paging } = require('./orgAccess');
+  const { page, pageSize, offset } = paging(query);
+  const type = readPostType(query.type);
+  const params = { postType: type };
+  const where = ['(:postType IS NULL OR p.post_type = :postType)'];
+  if (query.organization_id) {
+    const orgId = Number(query.organization_id);
+    if (Number.isFinite(orgId) && orgId > 0) {
+      where.push('p.organization_id = :orgId');
+      params.orgId = orgId;
+    }
+  }
+  if (query.scope === 'global' || query.scope === 'org') {
+    where.push('p.scope = :scope');
+    params.scope = query.scope;
+  }
+  const whereSql = where.join(' AND ');
+  const [[{ total }]] = await db.query(
+    `SELECT COUNT(*) AS total
+       FROM org_posts p
+      WHERE ${whereSql}`,
+    params
+  );
+  const [rows] = await db.query(
+    `SELECT /* staff-posts */ ${POST_COLUMNS}
+       FROM org_posts p
+       LEFT JOIN organizations o ON o.id = p.organization_id
+       LEFT JOIN partner_profiles pp ON pp.organization_id = p.organization_id
+      WHERE ${whereSql}
+      ORDER BY p.published_at DESC, p.id DESC
+      LIMIT ${pageSize} OFFSET ${offset}`,
+    params
+  );
+  return { rows: (rows || []).map(shapeManagedPost), page, pageSize, total: Number(total || 0) };
+}
+
+async function updateGlobalPost(postId, input, imageUrl, imageProvided) {
+  const existing = await loadPost(postId);
+  if (!existing || existing.scope !== 'global') throw httpError(404, 'Global post not found');
+  const orgStatus = input.org_status || existing.org_status;
+  const republish = existing.org_status !== 'published' && orgStatus === 'published';
+  await db.query(
+    `UPDATE org_posts
+        SET post_type = :postType,
+            title = :title,
+            body = :body,
+            link_url = :linkUrl,
+            image_url = :imageUrl,
+            org_status = :orgStatus,
+            published_at = CASE WHEN :republish = 1 THEN NOW() ELSE published_at END
+      WHERE id = :id AND scope = 'global'`,
+    {
+      postType: input.post_type || existing.post_type,
+      title: input.title || existing.title,
+      body: input.body || existing.body,
+      linkUrl: Object.prototype.hasOwnProperty.call(input, 'link_url') ? input.link_url : existing.link_url,
+      imageUrl: imageProvided ? imageUrl : existing.image_url,
+      orgStatus,
+      republish: republish ? 1 : 0,
+      id: Number(postId),
+    }
+  );
+  return loadPost(postId);
+}
+
+async function setPostHidden(postId, hidden, userId) {
+  const existing = await loadPost(postId);
+  if (!existing) throw httpError(404, 'Post not found');
+  await db.query(
+    `UPDATE /* org-post-hide */ org_posts
+        SET kc_hidden = :hidden,
+            hidden_by = :userId,
+            hidden_at = CASE WHEN :hidden = 1 THEN NOW() ELSE NULL END
+      WHERE id = :id`,
+    { hidden: hidden ? 1 : 0, userId, id: Number(postId) }
+  );
+  const post = await loadPost(postId);
+  return post;
+}
+
+async function findPublicPartner(slug) {
+  const [[row]] = await db.query(
+    `SELECT /* follow-partner */ pp.organization_id, pp.status, pp.is_public, pp.slug,
+            pp.logo_url, o.name, o.city
+       FROM partner_profiles pp
+       JOIN organizations o ON o.id = pp.organization_id
+      WHERE pp.slug = :slug`,
+    { slug }
+  );
+  return row || null;
+}
+
+async function followOrg({ userId, slug }) {
+  const clean = assertSlug(slug);
+  const actor = await loadActor(userId);
+  const partner = await findPublicPartner(clean);
+  const decision = followDecision({ partner, homeOrgId: actor.homeOrgId, contactId: actor.contactId });
+  if (!decision.ok) throw httpError(decision.status, decision.error);
+  await db.query(
+    `INSERT /* follow-insert */ INTO org_follows (contact_id, organization_id)
+     VALUES (:contactId, :organizationId)
+     ON DUPLICATE KEY UPDATE contact_id = contact_id`,
+    { contactId: actor.contactId, organizationId: partner.organization_id }
+  );
+  return { following: true, slug: partner.slug, name: partner.name };
+}
+
+async function unfollowOrg({ userId, slug }) {
+  const clean = assertSlug(slug);
+  const actor = await loadActor(userId);
+  if (!actor.contactId) throw httpError(403, 'A contact is required to follow an organization.');
+  const partner = await findPublicPartner(clean);
+  if (!partner) throw httpError(404, 'Unknown sponsor.');
+  await db.query(
+    `DELETE /* follow-delete */ FROM org_follows
+      WHERE contact_id = :contactId AND organization_id = :organizationId`,
+    { contactId: actor.contactId, organizationId: partner.organization_id }
+  );
+  return { following: false, slug: partner.slug };
+}
+
+async function listFollows(userId, query) {
+  const { paging } = require('./orgAccess');
+  const actor = await loadActor(userId);
+  if (!actor.contactId) {
+    return {
+      home_org: null,
+      rows: [],
+      page: 1,
+      pageSize: 25,
+      total: 0,
+    };
+  }
+  const { page, pageSize, offset } = paging(query, { defaultSize: 50, max: 500 });
+  const [[{ total }]] = await db.query(
+    `SELECT COUNT(*) AS total FROM org_follows WHERE contact_id = :contactId`,
+    { contactId: actor.contactId }
+  );
+  const [rows] = await db.query(
+    `SELECT /* follow-list */ o.name, pp.slug, o.city, pp.logo_url
+       FROM org_follows f
+       JOIN partner_profiles pp ON pp.organization_id = f.organization_id
+       JOIN organizations o ON o.id = f.organization_id
+      WHERE f.contact_id = :contactId
+      ORDER BY o.name ASC, f.id ASC
+      LIMIT ${pageSize} OFFSET ${offset}`,
+    { contactId: actor.contactId }
+  );
+  return {
+    home_org: actor.homeOrgId ? { name: actor.homeName, slug: actor.homeSlug } : null,
+    rows: (rows || []).map(publicFollowRow),
+    page,
+    pageSize,
+    total: Number(total || 0),
+  };
+}
+
+async function followerCount(organizationId) {
+  const [[row]] = await db.query(
+    'SELECT /* org-follower-count */ COUNT(*) AS n FROM org_follows WHERE organization_id = :id',
+    { id: organizationId }
+  );
+  return Number(row?.n || 0);
+}
+
+module.exports = {
+  POST_TYPES,
+  IMAGE_MIMES,
+  IMAGE_MAX_BYTES,
+  TITLE_MAX,
+  BODY_MAX,
+  GLOBAL_SOURCE,
+  canAuthorPosts,
+  feedLimit,
+  encodeCursor,
+  decodeCursor,
+  readCursor,
+  readPostType,
+  sanitizeTitle,
+  sanitizeBody,
+  cleanPostLink,
+  assertPostImage,
+  assertSlug,
+  audienceForMember,
+  rowVisible,
+  composeFeed,
+  followDecision,
+  publicFollowRow,
+  shapeFeedItem,
+  shapeManagedPost,
+  buildFeedBranches,
+  listMemberFeed,
+  normalizePostInput,
+  assertStoredImage,
+  insertPost,
+  loadPost,
+  listOrgPosts,
+  updateOrgPost,
+  listStaffPosts,
+  updateGlobalPost,
+  setPostHidden,
+  followOrg,
+  unfollowOrg,
+  listFollows,
+  followerCount,
+  loadActor,
+};

@@ -15,7 +15,7 @@ DROP TABLE IF EXISTS `activities`;
 CREATE TABLE `activities` (
   `id` int unsigned NOT NULL AUTO_INCREMENT,
   `user_id` int unsigned DEFAULT NULL,
-  `entity_type` enum('contact','organization','deal','task','user','invoice','payment','subscription','recurring_invoice','volunteer_compliance_item','role') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `entity_type` enum('contact','organization','deal','task','user','invoice','payment','subscription','recurring_invoice','volunteer_compliance_item','role','org_post') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
   `entity_id` int unsigned NOT NULL,
   `action` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
   `description` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
@@ -2471,7 +2471,50 @@ CREATE TABLE `schema_migrations` (
   UNIQUE KEY `uq_schema_migrations_name` (`name`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
-INSERT INTO `schema_migrations` (`name`) VALUES ('001_home_org_foundation'), ('002_sponsor_directory'), ('003_org_portal_sponsors');
+DROP TABLE IF EXISTS `org_follows`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `org_follows` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `contact_id` int unsigned NOT NULL,
+  `organization_id` int unsigned NOT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_org_follows_contact_org` (`contact_id`,`organization_id`),
+  KEY `idx_org_follows_org` (`organization_id`),
+  CONSTRAINT `fk_org_follows_contact` FOREIGN KEY (`contact_id`) REFERENCES `contacts` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_org_follows_org` FOREIGN KEY (`organization_id`) REFERENCES `organizations` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `org_posts`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `org_posts` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `organization_id` int unsigned DEFAULT NULL,
+  `scope` enum('org','global') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `post_type` enum('prayer','class','announcement') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `title` varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `body` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `image_url` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `link_url` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `org_status` enum('published','unpublished') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'published',
+  `kc_hidden` tinyint(1) NOT NULL DEFAULT '0',
+  `published_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `created_by` int unsigned DEFAULT NULL,
+  `hidden_by` int unsigned DEFAULT NULL,
+  `hidden_at` datetime DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_org_posts_org_feed` (`organization_id`,`org_status`,`kc_hidden`,`published_at`,`id`),
+  KEY `idx_org_posts_scope_feed` (`scope`,`org_status`,`kc_hidden`,`published_at`,`id`),
+  CONSTRAINT `fk_org_posts_org` FOREIGN KEY (`organization_id`) REFERENCES `organizations` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_org_posts_author` FOREIGN KEY (`created_by`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_org_posts_hider` FOREIGN KEY (`hidden_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+INSERT INTO `schema_migrations` (`name`) VALUES ('001_home_org_foundation'), ('002_sponsor_directory'), ('003_org_portal_sponsors'), ('004_org_feed_follows');
 
 /*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;
 

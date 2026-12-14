@@ -26,20 +26,24 @@ function likeContains(raw) {
   return `%${text.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
 }
 
-async function scopedPartners(user) {
+async function scopedPartners(user, status) {
   const where = ['1=1'];
+  const params = {};
   const scopeIds = await resolveOwnerScope(user);
   const clause = ownerClause(scopeIds, 'o.owner_id');
   if (clause) where.push(clause);
+  const statusSql = reports.sponsorStatusSql(status);
+  where.push(statusSql.sql);
+  Object.assign(params, statusSql.params);
   const [rows] = await db.query(
     `SELECT /* sponsor-scope */ pp.organization_id, o.name, pp.status, pp.is_public, pp.is_default_home_org
        FROM partner_profiles pp
        JOIN organizations o ON o.id = pp.organization_id
       WHERE ${where.join(' AND ')}
       ORDER BY o.name ASC`,
-    {}
+    params
   );
-  return { rows, unrestricted: scopeIds === null };
+  return { rows: reports.filterSponsorRows(rows, status), unrestricted: scopeIds === null };
 }
 
 function keepScoped(rows, partners, unrestricted) {
@@ -56,10 +60,9 @@ router.get('/sponsors', requireAuth, requirePermission('partners.read'), require
     const scopeIds = await resolveOwnerScope(req.user);
     const clause = ownerClause(scopeIds, 'o.owner_id');
     if (clause) where.push(clause);
-    if (req.query.status) {
-      where.push('pp.status = :status');
-      params.status = String(req.query.status).slice(0, 20);
-    }
+    const statusSql = reports.sponsorStatusSql(req.query.status);
+    where.push(statusSql.sql);
+    Object.assign(params, statusSql.params);
     if (req.query.is_public === '1' || req.query.is_public === '0') {
       where.push('pp.is_public = :isPublic');
       params.isPublic = Number(req.query.is_public);
@@ -88,7 +91,7 @@ router.get('/sponsors', requireAuth, requirePermission('partners.read'), require
         LIMIT ${pageSize} OFFSET ${offset}`,
       params
     );
-    const shaped = rows.map((row) => ({
+    const shaped = reports.filterSponsorRows(rows, req.query.status).map((row) => ({
       organization_id: row.organization_id,
       name: row.name,
       status: row.status,
@@ -103,7 +106,7 @@ router.get('/sponsors', requireAuth, requirePermission('partners.read'), require
 
 router.get('/reports/members', requireAuth, requirePermission('partners.read'), requireReady, async (req, res, next) => {
   try {
-    const scope = await scopedPartners(req.user);
+    const scope = await scopedPartners(req.user, req.query.status);
     const [counts] = await db.query(reports.MEMBER_COUNT_SQL);
     const totals = new Map((counts || []).map((row) => [
       row.organization_id == null ? 'direct' : String(row.organization_id),
@@ -114,7 +117,7 @@ router.get('/reports/members', requireAuth, requirePermission('partners.read'), 
       sponsor_name: partner.name,
       members: Number(totals.get(String(partner.organization_id))?.members || 0),
     }));
-    if (scope.unrestricted) {
+    if (scope.unrestricted && reports.sponsorStatusFilter(req.query.status).mode === 'open') {
       const direct = totals.get('direct');
       rows.push({
         organization_id: null,
@@ -141,7 +144,7 @@ router.get('/reports/members', requireAuth, requirePermission('partners.read'), 
 router.get('/reports/signups', requireAuth, requirePermission('partners.read'), requireReady, async (req, res, next) => {
   try {
     const range = reports.parseDateRange(req.query.from, req.query.to);
-    const scope = await scopedPartners(req.user);
+    const scope = await scopedPartners(req.user, req.query.status);
     const [counts] = await db.query(reports.SIGNUP_SQL, range);
     const totals = new Map((counts || []).map((row) => [String(row.organization_id), {
       organization_id: Number(row.organization_id),
@@ -175,7 +178,7 @@ router.get('/reports/signups', requireAuth, requirePermission('partners.read'), 
 router.get('/reports/revenue', requireAuth, requirePermission('partners.read'), requireReady, async (req, res, next) => {
   try {
     const range = reports.parseDateRange(req.query.from, req.query.to);
-    const scope = await scopedPartners(req.user);
+    const scope = await scopedPartners(req.user, req.query.status);
     const [raw] = await db.query(reports.REVENUE_SQL, { from: range.from, to: range.to });
     const shaped = reports.shapeRevenueRows(raw);
     const totals = new Map(shaped.map((row) => [row.organization_id == null ? 'direct' : String(row.organization_id), row]));
@@ -185,7 +188,7 @@ router.get('/reports/revenue', requireAuth, requirePermission('partners.read'), 
       gross: 0,
       refunds: 0,
     }));
-    if (scope.unrestricted) {
+    if (scope.unrestricted && reports.sponsorStatusFilter(req.query.status).mode === 'open') {
       rows.push(totals.get('direct') || reports.shapeRevenueRow({
         organization_id: null,
         sponsor_name: 'Kingdom Direct',

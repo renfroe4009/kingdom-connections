@@ -9,17 +9,23 @@ import api from '../../api/client.js';
 import { FieldGroup, NumberField, TextField, TextareaField } from '../fields/index.jsx';
 import { IDENTITY_DEFAULTS, cssVars, cx, useDomIdentity, useIsEditing, useNodeRef } from './nodeUtils.js';
 import { sponsorImageSrc } from '../../components/SponsorCard.jsx';
+import { sponsorSlugFromSignupPath, useSponsorFollows, SponsorFollowButton } from '../../components/SponsorFollows.jsx';
+import { useAuth } from '../../auth/AuthContext.jsx';
 
 export default function SponsorsDirectoryBlock({
   heading, intro, searchPlaceholder, buttonLabel, emptyText, columns,
 }) {
   const ref = useNodeRef();
   const editing = useIsEditing();
+  const { user, impersonating } = useAuth();
+  const isPortal = !!user?.roles?.includes('portal');
+  const viewAs = !!impersonating?.portal_view_as;
   const { domId, customClass } = useDomIdentity('sponsors');
   const [rows, setRows] = useState([]);
   const [enabled, setEnabled] = useState(false);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState('');
+  const follows = useSponsorFollows({ active: enabled && isPortal && !editing && !viewAs });
 
   useEffect(() => {
     let cancelled = false;
@@ -86,14 +92,22 @@ export default function SponsorsDirectoryBlock({
                   ? <span className="bx-btn bx-sponsors__join">{buttonLabel}</span>
                   : <Link className="bx-btn bx-sponsors__join" to={row.signup_path}>{buttonLabel}</Link>
               );
+              const slug = sponsorSlugFromSignupPath(row.signup_path);
               return (
                 <article key={row.signup_path} className="bx-card kc-sponsor-card">
-                  <img className={'bx-card__media kc-sponsor-card__media' + (row.logo_url ? '' : ' kc-sponsor-card__media--placeholder')} src={logo} alt="" />
+                  <div className="kc-sponsor-card__media">
+                    <img src={logo} alt="" />
+                  </div>
                   <div className="bx-card__body">
                     <h3 className="bx-card__title">{row.name}</h3>
                     {row.city && <p className="bx-card__eyebrow">{row.city}</p>}
                     {row.description && <p className="bx-card__text bx-sponsors__text">{row.description}</p>}
-                    {join}
+                    <div className="bx-sponsors__actions">
+                      {join}
+                      {!editing && enabled && (
+                        <SponsorFollowButton slug={slug} follows={follows} className="bx-btn bx-btn--outline" />
+                      )}
+                    </div>
                   </div>
                 </article>
               );

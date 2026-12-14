@@ -2,7 +2,7 @@
 
 There is one customer portal (`/portal`). Kingdom Partner tools are an extra **Organization** section on that portal. They are not a second login. Staff keep the admin app (`/admin`). `feature.home_org` off hides the new screens and returns 404 from the new write and report endpoints.
 
-Owner decisions from 14 Dec and the phased plan (not built) are at the end of this file. The Learning section is a stop-and-report: do not rewrite the vendored LMS to be per-org.
+Phase A (member feed and follow) is built. Phases B and C, and the Submit-to-KC queue, are not. The Learning section is a stop-and-report: do not rewrite the vendored LMS to be per-org. See `docs/LEARNING-REPORT.md`.
 
 Two different organization links exist on a contact:
 
@@ -17,7 +17,7 @@ A portal user is `users.contact_id` plus the portal role. Their org tools use th
 
 Role `admin`. `can()` and `requirePermission` both treat admin as allowed. View-as also checks the admin role itself.
 
-Dashboard: `/admin/dashboard` (nonprofit or sales preference). Fundraising is the top-nav **Fundraising** module. **Sponsors** is a tab on that module (`/admin/fundraising/sponsors`), not a sidebar item. It needs `partners.read` and the flag.
+Dashboard: `/admin/dashboard` (nonprofit or sales preference). Fundraising is the top-nav **Fundraising** module. **Sponsors** (`/admin/fundraising/sponsors`) and **Posts** (`/admin/fundraising/feed`) are both a tab on that module and a left-sidebar item under Fundraising. Each needs `partners.read` and the flag. The sidebar link is active only on that exact route. Portal Users stays in the user menu (Settings), not the Fundraising sidebar. View-as is a button, not a page.
 
 What they can do:
 
@@ -26,6 +26,7 @@ What they can do:
 - Edit the Kingdom Partner card, including who may edit the public card and each linked portal user’s org role (`admin` or `viewer`).
 - Link or unlink a portal user to an organization at Settings → Portal Users. That updates `contacts.organization_id` only, and the portal user must already have a contact.
 - **View as user** on Portal Users, a contact, and an organization. Permission `portal.impersonate`. 15-minute read-only portal session. Banner: Viewing as &lt;name&gt; - Exit.
+- Publish a Kingdom Connections post (prayer, class, or announcement) that every member sees. See every org’s posts. Hide or unhide any post (`partners.write`). The hide is an activity row and overrides the org. Staff do not rewrite an org post’s text in this phase.
 
 Data:
 
@@ -33,6 +34,7 @@ Data:
 - `GET` and `PUT /api/partners/:organizationId` and `PUT /api/partners/:organizationId/portal-users/:userId`
 - `GET /api/portal/admin/users`, `PATCH /api/portal/admin/users/:id/organization`
 - `POST /api/portal/admin/view-as/:userId`, `POST /api/portal/view-as/stop`
+- `GET` and `POST /api/partners/posts`, `PATCH /api/partners/posts/:id` (global posts only), `POST /api/partners/posts/:id/hide`, `POST /api/partners/posts/image`
 - Tables: `partner_profiles`, `partner_signup_links`, `org_portal_roles`, `contacts`, `home_org_history`, `payments` joined through membership invoices and subscriptions
 
 Staff **Impersonate** on Users (`POST /api/users/:id/impersonate`, permission `users.impersonate`) is a different, write-capable session. It is unchanged.
@@ -117,7 +119,7 @@ Org classes can still be added later as host code, if the owner accepts that sha
 
 ## Owner decisions recorded 14 Dec
 
-Not built. These are the rules the phases below have to keep.
+Phase A is built (feed, follow, org posts, KC global posts, KC hide). Phases B and C, and the Submit-to-KC queue, are not. These are the rules the phases keep.
 
 Content, from the 3:48 and 3:50 notes:
 
@@ -142,7 +144,7 @@ Phases named by the owner: (A) feed and follow, (B) interactions, including thos
 
 ## Phased plan
 
-Plan only. Do not build this from this document until the open questions below are answered, and do not build org classes until the host-gate choice in the Learning section is accepted.
+Phase A is built. Do not build phases B or C from this document until the remaining open questions are answered, and do not build org-scoped LMS classes until the host-gate choice in the Learning section is accepted. A feed card of type `class` is a post with an optional link. It is not an LMS course.
 
 Scale for all of it: hundreds of orgs and tens of thousands of members. Lists are paged on the server, the same way org member lists already are. Feeds use a cursor, the same idea as `GET /api/portal/org/activity` (`id` descending, limit capped), but ordered by `published_at` then `id` so a new post cannot be skipped or repeated. Do not use OFFSET on the feed. Do not write one feed row per member. Do not put Amen clicks in `activities`.
 
@@ -188,7 +190,19 @@ Role effects:
 | Member | Sees published Home Org items and KC global items in the feed once phase A exists. Does not see drafts, rejected notes meant for the org, or KC-hidden items. |
 | Donor-only | No org tools. KC global items only if they use the member feed. No sponsor posts when `home_org_id` is null. |
 
-### Phase A — feed and follow
+### Phase A — feed and follow (shipped)
+
+Migration `004_org_feed_follows`. Tables `org_follows` and `org_posts`. `activities.entity_type` includes `org_post`. Flag off: these routes return 404.
+
+Member feed: `GET /api/portal/feed?type=&cursor=&limit=` mixes the Home Org’s published posts, Kingdom Connections global posts, and followed public orgs’ published posts. Newest `published_at`, then `id`. Cursor is base64url of `YYYY-MM-DD HH:MM:SS|id`. A full last page has `next_cursor` null. Type is `prayer`, `class`, or `announcement`. Each row is labeled with the org name or `Kingdom Connections`, and the type. Hidden and unpublished rows are absent. A member does not see posts from an org that is not their Home Org and not followed. The response has no email, phone, or organization id.
+
+Follow: `GET /api/portal/follows`, `POST /api/portal/follows` `{ slug }`, `DELETE /api/portal/follows/:slug`. Public active Kingdom Partners only. Refuses the member’s own Home Org. Does not write `contacts.home_org_id` or `home_org_history`. The org sees `follower_count` only. The member’s follow list is name, slug, city, and logo. Buttons are on the public Sponsors card (slug read from `signup_path`) and on the member portal. A logged-out visitor does not call the follow API. View-as cannot follow.
+
+Org posts: `GET|POST /api/portal/org/posts`, `PATCH /api/portal/org/posts/:id`, `POST /api/portal/org/posts/image`. The org id comes from the portal user’s link. An org admin (explicit, or the designated card editor when no role row exists) publishes immediately. An explicit viewer cannot post, including a designated card editor who was set to viewer. Viewers can read the org’s list, including unpublished and hidden status. Image: JPEG, PNG, WEBP, GIF, 8 MB, magic-byte check, stored in `media_files`. The post’s `image_url` must be one of those files. Link is http(s) or a site path. PDF is not accepted on these posts. Video is a link.
+
+KC staff: `GET /api/partners/posts` (`partners.read`), `POST /api/partners/posts` and `PATCH /api/partners/posts/:id` for global posts (`partners.write`), `POST /api/partners/posts/:id/hide` `{ hidden }` for any post. Hide and unhide call `logActivity` with `entity_type` `org_post`, `required: true`. Unhide restores the org’s published state. Hide does not change `published_at`. Republish sets `published_at` to now.
+
+Click paths (flag on): member portal dashboard shows the feed and Following. Public `/sponsors` card has Follow. Organization portal → Posts. Admin Fundraising sidebar and tabs → Sponsors (default status is not ended; choose Ended to see ended partners; the three reports use the same filter) and Posts.
 
 Reuse:
 
@@ -200,10 +214,10 @@ Reuse:
 New:
 
 - `org_follows`. Follow and unfollow. The server refuses a follow of an org that is not a public Kingdom Partner, and refuses any member list, email, or phone for a followed org.
-- `GET` the member feed: published Home Org posts, KC global posts, and (see open questions) posts from followed public orgs. Newest first. Each row has a source label and a type. Filter by type. Cursor in, cursor out. Hidden, draft, and pending-approval rows are absent.
+- `GET` the member feed: published Home Org posts, KC global posts, and posts from followed public orgs. Newest first. Each row has a source label and a type. Filter by type. Cursor in, cursor out. Hidden and unpublished rows are absent.
 - On the org portal, a follower count. The payload has the number only.
 
-Not in this phase: Amen, comments, prayer requests, moderation settings, notifications, RSVPs, progress badges, or the Submit button’s review UI beyond what the content track needs to store a status. Classes do not appear as feed cards until the class decision is yes. An empty course filter is fine.
+Not in this phase: Amen, comments, prayer requests, moderation settings, notifications, RSVPs, progress badges, or the Submit-to-KC queue. A class on the feed is a post of type `class` with an optional link, not an LMS enrollment.
 
 Role effects:
 
@@ -211,8 +225,8 @@ Role effects:
 | --- | --- |
 | KC staff | No follow list of people. They already see every partner. Hide from the content track removes a row from every feed. |
 | Org admin | Sees the same member feed their members see for that org, plus status on their own unpublished and hidden rows in the org tools. Sees follower count. Does not see who follows. Member list stays name, email, phone, and status for Home Org contacts only. |
-| Org viewer | Same read of the org feed and the same count. Cannot follow on behalf of the org. |
-| Member | One Home Org. May follow other public orgs. Feed is sponsor content plus KC global content. Follow grants no credit and no access to that org’s members, reports, or card editor. |
+| Org viewer | Reads the org’s posts and the follower count. Cannot publish, edit, or unpublish in this phase. Cannot follow on behalf of the org. |
+| Member | One Home Org. May follow other public orgs. Feed is the sponsor, followed public orgs, and KC global posts. Follow grants no credit and no access to that org’s members, reports, or card editor. |
 | Donor-only | May follow public orgs. No Home Org feed when `home_org_id` is null. `GET /api/portal/org` stays 403. |
 
 ### Phase B — interactions and per-org moderation
@@ -267,11 +281,11 @@ Role effects:
 
 ## Open questions
 
-1. Followed orgs on the feed. The 3:48 note says the feed mixes the sponsor org and KC content. The 3:59 answer adds follow, with no credit and no data access. This plan puts followed public orgs’ published posts on the same feed, with a source label. Confirm that, or keep follow as a directory action until a later phase.
+1. Followed orgs on the feed. Decided for Phase A: followed public orgs’ published posts are on the same feed, with a source label. Follow still gives no credit and no data access.
 2. Kingdom Direct and donor-only. Null `home_org_id` means no sponsor posts. This plan still lets that person follow public orgs and see KC global items. Confirm.
 3. Classes. Accept the host-side scope (side table, one cohort per Home Org, portal checks before the existing LMS calls), or leave classes out until a separate LMS project? The vendored module stays as it is either way.
-4. Org viewers. This plan lets them create posts (default auto-publish) and bars them from the queue and the settings. The designated card editor who was set to viewer does not gain content admin. Confirm.
-5. Video. Org posts store a video link. Image and PDF uploads stay on the media library rules (types already allowed, 50 MB, magic-byte check). Org authors do not get the LMS 1 GB video upload. Confirm, and say if org uploads need a tighter cap.
+4. Org viewers. Phase A: viewers are read-only for posts. The designated card editor who was set to viewer does not gain content admin. Phase B still has the viewer-post switch (default auto-publish). That switch is not built.
+5. Video. Phase A stores a video or course link on the post. Images are JPEG, PNG, WEBP, or GIF, 8 MB, magic-byte checked, and must already be a `media_files` URL. PDF is not accepted on these posts. Org authors do not get the LMS 1 GB video upload. A later phase can reopen PDF if the owner wants it.
 6. Prayer-request audience. “Org-only” here means Home Org members and that org’s admins, not followers and not the KC library. “Shared to the org feed” stays inside the org. KC staff can still see and hide it. Confirm.
 7. Who sees Amens and comments. This plan uses the same audience as the post. Confirm followers should see them on a followed org’s post.
 8. RSVP. This plan reuses ticket registration on existing KC events. There is no second RSVP flag, and orgs do not create events in these phases. Confirm.

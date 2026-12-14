@@ -44,8 +44,9 @@ Do not boot the server to migrate. `src/index.js` does not run migrations.
 | `001_home_org_foundation` | Contact columns, partner tables, history, signup links, `partners.read` / `partners.write` |
 | `002_sponsor_directory` | Directory fields, default Home Org flag, `default_org` source. Does not create an organization or turn the flag on |
 | `003_org_portal_sponsors` | `card_editor_contact_id`, `org_portal_roles`, report indexes, `portal.impersonate` for admin only |
+| `004_org_feed_follows` | `org_follows`, `org_posts`, feed indexes, `activities.entity_type` value `org_post` |
 
-Fresh installs: `db/schema.sql` already contains the final tables and records `001_home_org_foundation`, `002_sponsor_directory`, and `003_org_portal_sponsors` in `schema_migrations`. `db/seed.sql` grants the new permissions (ids 31, 32, and 33). The seed does not turn the flag on.
+Fresh installs: `db/schema.sql` already contains the final tables and records `001_home_org_foundation`, `002_sponsor_directory`, `003_org_portal_sponsors`, and `004_org_feed_follows` in `schema_migrations`. `db/seed.sql` grants the new permissions (ids 31, 32, and 33). The seed does not turn the flag on.
 
 ### Tables and columns
 
@@ -176,7 +177,7 @@ Written with the existing `logActivity` after the database change (best-effort):
 - organization `partner_card_updated`, `org_portal_role_updated`, `portal_user_org_linked`, `portal_user_org_unlinked` (these four are required writes; a logging failure fails the request)
 - user `portal_view_as_start`, `portal_view_as_stop` (actor, portal user, and time in the meta)
 
-`activities.entity_type` is still `contact` or `organization`. The enum was not changed.
+Phase 1 and the org portal write `contact`, `organization`, or `user`. Phase A adds `org_post` for hide and unhide. See the Phase A section.
 
 ## Where to click
 
@@ -188,19 +189,20 @@ Flag off: these controls are not rendered.
 - Members (`/admin/membership`): **Sponsor** column, sponsor filter, **Export** of the loaded rows, **By Sponsor** on the summary, and **Set Home Org** for selected members who have a contact. Rows with no contact are skipped.
 - CSV Import: map a column to `home_org` when the flag is on. **Preview** is a dry run. **Run Import** commits. The result line uses `success` / `failed` (and `would_succeed` / `would_fail` for a preview).
 - Public `/join?partner=<slug>` or `?code=<code>` on the give widget preselects that partner in **Sponsor organization (optional)** and preselects `default_tier_slug` when resolve finds an active partner. The member can change or clear the sponsor. Membership signup sends `sponsor` (the slug, or `""` when cleared) along with `partner` / `code`. A different slug wins (`self_select`, and the original link’s `use_count` does not increase). The same slug keeps the link or code source and counts the use. An empty sponsor assigns the active default Home Org (`default_org`) and does not count the link. If no active default is set, Home Org stays null (Kingdom Direct). Nothing creates that default organization. Donations in the give widget are unchanged and do not send `sponsor`. Portal register (`/portal/register`) uses the same picker when the flag is on, including a `?partner=` or `?code=` pre-fill. A blank sponsor is sent as `""` and uses the default Home Org. Flag off: the picker is hidden and `sponsor` is not sent.
-- Fundraising top nav, tab strip (not a new sidebar item): **Sponsors**. List, filters, and the three read-only reports with CSV. Each row links to the organization page.
+- Fundraising top nav and the left sidebar under Fundraising: **Sponsors** and **Posts**. Both need `partners.read` and the flag. The sidebar item is active on that exact route. Sponsors lists and the three read-only reports hide ended partners until the status filter is Ended. The same status is sent with the on-screen report and the CSV. Each sponsor row links to the organization page. Posts publishes Kingdom Connections items and hides any post. Portal Users stays in the user menu. View-as stays a button on Portal Users, a contact, and an organization.
 - Organization page, Kingdom Partner card: **Primary contact record**, **Who may edit the sponsor card** (blank = primary contact), and **Organization portal users** (org admin or viewer). The person needs a portal login whose contact is linked to this organization (Settings → Portal Users).
 - Settings → Portal Users: Organization column, **Link org** / **Unlink** (writes `contacts.organization_id`, not Home Org), and **View as user**. The same **View as user** button is on a contact page when that contact has a portal login, and on an organization page when a linked portal user exists.
 - Customer portal, **Organization**: members, reporting, and settings (card, copy-only sign-up links, org roles). It appears only for a portal user linked to a Kingdom Partner. A viewer can look. An org admin can edit the logo and description and change roles. The public directory updates as soon as they save. A missing logo shows `/assets/sponsors/placeholder.svg`.
 - View-as banner on the portal: **Viewing as &lt;name&gt; - Exit**. The session lasts 15 minutes, cannot save or pay, and payment responses are masked to the last 4. Start and stop are activity rows `portal_view_as_start` and `portal_view_as_stop`.
 
-Client version is `2.9.2`.
+Client version is `2.9.3`.
 
 ## Tests
 
 ```bash
 cd server
 node tests/home-org.test.js          # always, no database
+node tests/org-feed.test.js          # follow, feed, hide, flag off, ended sponsors
 node tests/org-portal.test.js        # portal picker builder, reports, card edit, view-as
 node tests/invoices.test.js          # existing invoice tests
 node scripts/check-sql-safety.js
@@ -307,6 +309,56 @@ Not built, and no tables were added for them:
 - Saved segments beyond the three sponsor reports
 - Mobile API `home_org_id` (the mobile payload is unchanged)
 - Widening `tags.name`
+
+## Phase A — member feed and follow
+
+Migration `004_org_feed_follows` (runner name, idempotent, no drops). `db/schema.sql` includes `org_follows`, `org_posts`, and the migration name.
+
+`org_follows`: one row per contact and organization (`uq_org_follows_contact_org`), plus `idx_org_follows_org` for the follower count. Follow never writes `contacts.home_org_id` or `home_org_history`.
+
+`org_posts`: `scope` `org` or `global`, `post_type` `prayer` | `class` | `announcement`, plain-text title and body, optional `image_url` and `link_url`, `org_status` `published` | `unpublished`, `kc_hidden`. Indexes `idx_org_posts_org_feed (organization_id, org_status, kc_hidden, published_at, id)` and `idx_org_posts_scope_feed (scope, org_status, kc_hidden, published_at, id)`. The member feed does not write one row per member and does not use OFFSET. Each branch reads `limit + 1` with a cursor, then the server merges.
+
+`activities.entity_type` gains `org_post`. Hide and unhide are `org_post_hidden` and `org_post_unhidden`, `required: true`. Feed reads are not logged.
+
+Flag off: the routes below return `404 { "error": "Not found" }`. The member dashboard does not show the feed. Sponsors and Posts stay out of the Fundraising tabs and the sidebar.
+
+| Method | Path | Who | Flag off |
+| --- | --- | --- | --- |
+| GET | `/api/portal/feed?type=&cursor=&limit=` | portal user | 404 |
+| GET | `/api/portal/follows?page=&pageSize=` | portal user | 404 |
+| POST | `/api/portal/follows` `{ slug }` | portal user with a contact | 404 |
+| DELETE | `/api/portal/follows/:slug` | portal user with a contact | 404 |
+| GET | `/api/portal/org/posts` | linked org portal user | 404 |
+| POST | `/api/portal/org/posts` | org admin | 404 |
+| PATCH | `/api/portal/org/posts/:id` | org admin, own org only | 404 |
+| POST | `/api/portal/org/posts/image` | org admin | 404 |
+| GET | `/api/partners/posts` | `partners.read` | 404 |
+| POST | `/api/partners/posts` | `partners.write`, global | 404 |
+| PATCH | `/api/partners/posts/:id` | `partners.write`, global only | 404 |
+| POST | `/api/partners/posts/:id/hide` `{ hidden }` | `partners.write`, any post, logged | 404 |
+| POST | `/api/partners/posts/image` | `partners.write` | 404 |
+
+`GET /api/portal/org` also returns `can_post` and `counts.follower_count`. The count is the only follower fact an org receives.
+
+Staff sponsor list and the three sponsor reports default to partners whose status is not `ended`. `?status=ended` (or invited, active, paused) selects that status. Kingdom Direct stays on the members and revenue reports when no specific status is selected, and is omitted when one is. Rows are not deleted.
+
+Images on a post: JPEG, PNG, WEBP, GIF, 8 MB, magic bytes, stored like other media (`media_files`). The saved `image_url` must match a `media_files.file_url`. A link is `http`, `https`, or a site path. A class post is that link, not an LMS enrollment.
+
+### Where to click (flag on)
+
+- Member portal dashboard: the feed (source and type, filter, Load more) and **Following**.
+- Public `/sponsors`: **Follow** / **Unfollow** on a card when the visitor is a portal member. Logged-out visitors are not sent to the follow API. Your own Home Org is labeled and cannot be followed. View-as hides the button.
+- Portal **Organization** → **Posts**. Admins publish, edit, and unpublish. Viewers read. The header shows the follower count.
+- Admin **Fundraising** sidebar and the tab strip: **Sponsors** (default **Not ended**) and **Posts** (global publish, hide / unhide). `partners.read` to open, `partners.write` to publish or hide.
+
+Sponsor card logos on `/sponsors` and on the portal card preview use a padded box with the whole image contained and centered.
+
+Client version is `2.9.3`.
+
+```bash
+cd server
+node tests/org-feed.test.js
+```
 - Running migrations automatically on server boot
 - A visible settings toggle
 - Charging, email, or SMS changes. Signup attribution runs only after a successful portal registration or a captured membership charge, and a failure there does not fail the signup or the payment

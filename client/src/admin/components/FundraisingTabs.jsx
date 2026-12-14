@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { NavLink } from 'react-router-dom';
-import { SECTIONS } from '../navConfig.js';
+import { SECTIONS, visibleNavItems } from '../navConfig.js';
 import { useAuth } from '../../auth/AuthContext.jsx';
 import { useModuleConfig } from '../context/ModuleConfigContext.jsx';
 import { fetchHomeOrgEnabled } from '../../utils/homeOrgFlag.js';
@@ -17,10 +17,7 @@ export default function FundraisingTabs() {
   }, []);
 
   const section = SECTIONS.find((item) => item.key === 'fundraising');
-  const items = (section?.items || []).filter((item) => (!item.perm || can(item.perm)) && isItemEnabled(item.to));
-  if (homeOrgOn && can('partners.read')) {
-    items.push({ to: '/admin/fundraising/sponsors', label: 'Sponsors', icon: 'solar:buildings-2-line-duotone' });
-  }
+  const items = visibleNavItems(section?.items, { can, isItemEnabled, homeOrgOn });
 
   return (
     <div className="mb-3" style={{ overflowX: 'auto' }}>

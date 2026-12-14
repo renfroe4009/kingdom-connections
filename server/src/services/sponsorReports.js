@@ -197,6 +197,28 @@ const MEMBER_COUNT_SQL = `
    GROUP BY c.home_org_id, o.name
 `;
 
+const PARTNER_STATUSES = ['invited', 'active', 'paused', 'ended'];
+
+// Default staff view hides ended partners. Ended rows appear only when the
+// status filter selects them. Nothing is deleted.
+function sponsorStatusFilter(status) {
+  const value = String(status || '').trim();
+  if (PARTNER_STATUSES.includes(value)) return { mode: 'exact', status: value };
+  return { mode: 'open' };
+}
+
+function sponsorStatusSql(status) {
+  const filter = sponsorStatusFilter(status);
+  if (filter.mode === 'exact') return { sql: 'pp.status = :status', params: { status: filter.status } };
+  return { sql: "pp.status <> 'ended'", params: {} };
+}
+
+function filterSponsorRows(rows, status) {
+  const filter = sponsorStatusFilter(status);
+  if (filter.mode === 'exact') return (rows || []).filter((row) => row.status === filter.status);
+  return (rows || []).filter((row) => row.status !== 'ended');
+}
+
 const COMING_SOON = {
   key: 'member_year_credit',
   title: 'Automatic $2 per member per year',
@@ -219,4 +241,8 @@ module.exports = {
   SIGNUP_SQL,
   MEMBER_COUNT_SQL,
   COMING_SOON,
+  PARTNER_STATUSES,
+  sponsorStatusFilter,
+  sponsorStatusSql,
+  filterSponsorRows,
 };

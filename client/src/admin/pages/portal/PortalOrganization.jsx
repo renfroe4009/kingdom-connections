@@ -4,6 +4,7 @@ import SponsorCard from '../../../components/SponsorCard.jsx';
 import { parseApiError } from '../../../utils/apiError.js';
 import { toast } from '../../../components/Toast.jsx';
 import { useAuth } from '../../../auth/AuthContext.jsx';
+import OrgPostsPanel from './OrgPostsPanel.jsx';
 
 function money(value) {
   return `$${Number(value || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -149,20 +150,29 @@ export default function PortalOrganization() {
         {org.counts?.members || 0} members with this Home Org
         {' · '}
         {org.counts?.new_this_month || 0} new this month
+        {' · '}
+        {org.counts?.follower_count || 0} followers (a count only)
         {org.role ? ` · you are an organization ${org.role}` : ''}
       </p>
       {readOnly && <div className="alert alert-warning py-2">This view-as session is read-only.</div>}
       {err && <div className="alert alert-danger py-2">{err}</div>}
 
       <ul className="nav nav-tabs mb-3">
-        {['members', 'reports', 'settings'].map((key) => (
+        {[
+          ['members', 'Members'],
+          ['posts', 'Posts'],
+          ['reports', 'Reporting'],
+          ['settings', 'Settings'],
+        ].map(([key, label]) => (
           <li className="nav-item" key={key}>
             <button type="button" className={'nav-link' + (tab === key ? ' active' : '')} onClick={() => setTab(key)}>
-              {key === 'members' ? 'Members' : (key === 'reports' ? 'Reporting' : 'Settings')}
+              {label}
             </button>
           </li>
         ))}
       </ul>
+
+      {tab === 'posts' && <OrgPostsPanel readOnly={readOnly} />}
 
       {tab === 'members' && (
         <div className="card">

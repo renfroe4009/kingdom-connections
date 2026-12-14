@@ -16,11 +16,9 @@ export default function SponsorCard({ name, city, description, logoUrl, action }
   const placeholder = !logoUrl || src === SPONSOR_PLACEHOLDER;
   return (
     <article className="kc-sponsor-card">
-      <img
-        className={'kc-sponsor-card__media' + (placeholder ? ' kc-sponsor-card__media--placeholder' : '')}
-        src={src}
-        alt=""
-      />
+      <div className={'kc-sponsor-card__media' + (placeholder ? ' kc-sponsor-card__media--placeholder' : '')}>
+        <img src={src} alt="" />
+      </div>
       <div className="kc-sponsor-card__body">
         <h3 className="kc-sponsor-card__title">{name || 'Sponsor'}</h3>
         {city ? <p className="kc-sponsor-card__city">{city}</p> : null}

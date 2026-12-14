@@ -10,7 +10,8 @@ import { useConfirm } from '../../hooks/useConfirm.jsx';
 import { useAdminTheme } from '../../hooks/useAdminTheme.js';
 import { IntegrationsProvider } from '../context/IntegrationsContext.jsx';
 import { ModuleConfigProvider, useModuleConfig } from '../context/ModuleConfigContext.jsx';
-import { SECTIONS, adminItems } from '../navConfig.js';
+import { SECTIONS, adminItems, visibleNavItems } from '../navConfig.js';
+import { fetchHomeOrgEnabled } from '../../utils/homeOrgFlag.js';
 
 // `children` turns an item into a collapsible group with sub-links beneath it.
 // Permissions on children are evaluated independently from the parent.
@@ -105,12 +106,19 @@ function AppLayoutInner() {
   const navigate = useNavigate();
   const location = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [homeOrgOn, setHomeOrgOn] = useState(false);
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
   const dropdownRef = useRef(null);
   const moduleScrollRef = useRef(null);
   const [moduleScroll, setModuleScroll] = useState({ canLeft: false, canRight: false });
   const { confirm, dialog: confirmDialog } = useConfirm();
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchHomeOrgEnabled().then((row) => { if (!cancelled) setHomeOrgOn(!!row.enabled); });
+    return () => { cancelled = true; };
+  }, []);
 
   const visibleSections = SECTIONS.filter((s) => isSectionEnabled(s.key));
   const activeSectionKey = matchSection(location.pathname);
@@ -235,7 +243,7 @@ function AppLayoutInner() {
                 <i className="ti ti-dots nav-small-cap-icon fs-4"></i>
                 <span className="hide-menu">{activeSection.label}</span>
               </li>
-              {activeSection.items.filter((n) => (!n.perm || can(n.perm)) && isItemEnabled(n.to)).map((n) => (
+              {visibleNavItems(activeSection.items, { can, isItemEnabled, homeOrgOn }).map((n) => (
                 n.children
                   ? <NavGroup key={n.to} item={n} can={can} isItemEnabled={isItemEnabled} />
                   : (

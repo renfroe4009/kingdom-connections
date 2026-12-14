@@ -99,6 +99,8 @@ export const SECTIONS = [
       { to: '/admin/events',           label: 'Events',           icon: 'solar:calendar-line-duotone',        perm: 'events.read' },
       { to: '/admin/events/calendar',  label: 'Events Calendar',  icon: 'solar:calendar-line-duotone',        perm: 'events.read' },
       { to: '/admin/volunteers',       label: 'Volunteers',       icon: 'solar:user-heart-line-duotone',     perm: 'volunteers.read' },
+      { to: '/admin/fundraising/sponsors', label: 'Sponsors', icon: 'solar:buildings-2-line-duotone', perm: 'partners.read', homeOrg: true },
+      { to: '/admin/fundraising/feed', label: 'Posts', icon: 'solar:document-text-line-duotone', perm: 'partners.read', homeOrg: true },
     ],
   },
   {
@@ -121,6 +123,18 @@ export const SECTIONS = [
     ],
   },
 ];
+
+// homeOrg items stay hidden until feature.home_org is on. Same check for the
+// Fundraising tab strip and the left sidebar, so a page cannot appear in one
+// and not the other.
+export function visibleNavItems(items, { can, isItemEnabled, homeOrgOn } = {}) {
+  return (items || []).filter((item) => {
+    if (item.homeOrg && !homeOrgOn) return false;
+    if (item.perm && can && !can(item.perm)) return false;
+    if (isItemEnabled && item.to && !isItemEnabled(item.to)) return false;
+    return true;
+  });
+}
 
 export const adminItems = [
   { to: '/admin/users',              label: 'Users',         icon: 'solar:users-group-rounded-line-duotone', perm: 'users.manage' },

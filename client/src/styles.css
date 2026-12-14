@@ -285,12 +285,31 @@ body { font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; background
 }
 .kc-sponsor-card__media {
   aspect-ratio: 16 / 10;
-  object-fit: cover;
   width: 100%;
   background: #eceae4;
+  padding: 12px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.kc-sponsor-card__media img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: center;
   display: block;
 }
-.kc-sponsor-card__media--placeholder { object-fit: contain; }
+.kc-feed-card__image {
+  width: 100%;
+  max-height: 280px;
+  object-fit: contain;
+  object-position: center;
+  background: #eceae4;
+  display: block;
+  margin: 0 0 12px;
+}
 .kc-sponsor-card__body { padding: 16px 18px 18px; display: flex; flex-direction: column; gap: 6px; }
 .kc-sponsor-card__title { font-size: 1.05rem; font-weight: 700; margin: 0; }
 .kc-sponsor-card__city { margin: 0; font-size: 0.75rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: #6b655c; }

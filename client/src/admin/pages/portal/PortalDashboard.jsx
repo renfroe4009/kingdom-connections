@@ -3,6 +3,9 @@ import { Link } from 'react-router-dom';
 import api from '../../../api/client.js';
 import { wontRenew } from '../../../utils/membershipTerms.js';
 import { formatDateOnly } from '../../../utils/date.js';
+import MemberFeed from '../../../components/MemberFeed.jsx';
+import { SponsorFollowPanel } from '../../../components/SponsorFollows.jsx';
+import { fetchHomeOrgEnabled } from '../../../utils/homeOrgFlag.js';
 
 export default function PortalDashboard() {
   const [me, setMe] = useState(null);
@@ -11,6 +14,7 @@ export default function PortalDashboard() {
   const [membership, setMembership] = useState([]);
   const [eventRegs, setEventRegs] = useState([]);
   const [sponsor, setSponsor] = useState(null);
+  const [homeOrgOn, setHomeOrgOn] = useState(false);
 
   useEffect(() => {
     api.get('/portal/me').then((r) => setMe(r.data)).catch(() => {});
@@ -19,6 +23,7 @@ export default function PortalDashboard() {
     api.get('/portal/membership').then((r) => setMembership(r.data.rows || [])).catch(() => {});
     api.get('/portal/event-registrations').then((r) => setEventRegs(r.data.rows || [])).catch(() => {});
     api.get('/portal/org').then((r) => setSponsor(r.data?.visible ? r.data : null)).catch(() => setSponsor(null));
+    fetchHomeOrgEnabled().then((row) => setHomeOrgOn(!!row.enabled)).catch(() => setHomeOrgOn(false));
   }, []);
 
   const fmt = (n) => `$${Number(n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -41,6 +46,9 @@ export default function PortalDashboard() {
     <div>
       <h3 className="fw-bolder mb-1">Welcome back{me?.contact?.first_name ? `, ${me.contact.first_name}` : ''}.</h3>
       <p className="text-muted">Here's a snapshot of your giving and membership.</p>
+
+      {homeOrgOn && <MemberFeed />}
+      {homeOrgOn && <SponsorFollowPanel active={homeOrgOn} />}
 
       {sponsor && (
         <div className="card mb-3">

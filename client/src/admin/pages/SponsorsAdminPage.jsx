@@ -58,7 +58,10 @@ export default function SponsorsAdminPage() {
   useEffect(() => {
     if (!enabled) return undefined;
     let cancelled = false;
-    const params = report === 'members' ? {} : { from: range.from, to: range.to };
+    const params = {
+      ...(report === 'members' ? {} : { from: range.from, to: range.to }),
+      ...(status ? { status } : {}),
+    };
     const path = report === 'members'
       ? '/partners/reports/members'
       : (report === 'signups' ? '/partners/reports/signups' : '/partners/reports/revenue');
@@ -70,7 +73,7 @@ export default function SponsorsAdminPage() {
       })
       .catch((error) => { if (!cancelled) setErr(parseApiError(error, 'Could not load the report')); });
     return () => { cancelled = true; };
-  }, [enabled, report, range.from, range.to]);
+  }, [enabled, report, range.from, range.to, status]);
 
   if (enabled === null) return <div className="empty-state">Loading…</div>;
   if (!enabled) {
@@ -102,7 +105,7 @@ export default function SponsorsAdminPage() {
             </div>
             <div className="col-md-3">
               <select className="form-select" value={status} onChange={(e) => { setPage(1); setStatus(e.target.value); }}>
-                <option value="">Any status</option>
+                <option value="">Not ended</option>
                 {['invited', 'active', 'paused', 'ended'].map((item) => <option key={item} value={item}>{item}</option>)}
               </select>
             </div>
@@ -114,6 +117,7 @@ export default function SponsorsAdminPage() {
               </select>
             </div>
           </div>
+          <p className="small text-muted mb-3">Ended partners stay off this list and these reports until the status filter is Ended. Nothing is deleted.</p>
           <div className="table-responsive">
             <table className="table table-hover align-middle mb-0">
               <thead>
@@ -176,7 +180,11 @@ export default function SponsorsAdminPage() {
             <button
               type="button"
               className="btn btn-light"
-              onClick={() => downloadCsv(reportPath, report === 'members' ? {} : range, `${report}-by-sponsor.csv`).catch((error) => setErr(parseApiError(error)))}
+              onClick={() => downloadCsv(
+                reportPath,
+                { ...(report === 'members' ? {} : range), ...(status ? { status } : {}) },
+                `${report}-by-sponsor.csv`,
+              ).catch((error) => setErr(parseApiError(error)))}
             >
               Export CSV
             </button>

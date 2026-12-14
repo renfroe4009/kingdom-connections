@@ -1,0 +1,122 @@
+import { useState } from 'react';
+import api from '../api/client.js';
+import { parseApiError } from '../utils/apiError.js';
+
+export const POST_TYPE_OPTIONS = [
+  { value: 'prayer', label: 'Prayer' },
+  { value: 'class', label: 'Class' },
+  { value: 'announcement', label: 'Announcement' },
+];
+
+const IMAGE_MAX = 8 * 1024 * 1024;
+
+export function postTypeLabel(type) {
+  return POST_TYPE_OPTIONS.find((item) => item.value === type)?.label || type || 'Post';
+}
+
+export function safePostHref(url) {
+  if (!url) return '';
+  if (url.startsWith('/') && !url.startsWith('//')) return url;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return url;
+  } catch (_err) {
+    return '';
+  }
+  return '';
+}
+
+export default function PostComposer({
+  initial,
+  imageUploadPath,
+  submitLabel,
+  onSubmit,
+  onCancel,
+}) {
+  const [type, setType] = useState(initial?.type || 'announcement');
+  const [title, setTitle] = useState(initial?.title || '');
+  const [body, setBody] = useState(initial?.body || '');
+  const [linkUrl, setLinkUrl] = useState(initial?.link_url || '');
+  const [file, setFile] = useState(null);
+  const [removeImage, setRemoveImage] = useState(false);
+  const [err, setErr] = useState('');
+  const [working, setWorking] = useState(false);
+
+  async function handleSubmit(event) {
+    event.preventDefault();
+    setErr('');
+    if (!title.trim()) {
+      setErr('Title is required.');
+      return;
+    }
+    if (file && file.size > IMAGE_MAX) {
+      setErr('Image must be 8 MB or smaller.');
+      return;
+    }
+    setWorking(true);
+    try {
+      const payload = {
+        type,
+        title: title.trim(),
+        body,
+        link_url: linkUrl.trim() || null,
+      };
+      if (file) {
+        const form = new FormData();
+        form.append('image', file);
+        const { data } = await api.post(imageUploadPath, form);
+        payload.image_url = data.image_url;
+      } else if (removeImage) {
+        payload.image_url = null;
+      }
+      await onSubmit(payload);
+    } catch (error) {
+      setErr(parseApiError(error, 'Could not save the post'));
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  return (
+    <form onSubmit={handleSubmit} className="border rounded p-3 mb-3">
+      {err && <div className="alert alert-danger py-2">{err}</div>}
+      <div className="row g-2">
+        <div className="col-md-4">
+          <label className="form-label small mb-1">Type</label>
+          <select className="form-select" value={type} onChange={(e) => setType(e.target.value)}>
+            {POST_TYPE_OPTIONS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+          </select>
+        </div>
+        <div className="col-md-8">
+          <label className="form-label small mb-1">Title</label>
+          <input className="form-control" value={title} maxLength={200} onChange={(e) => setTitle(e.target.value)} />
+        </div>
+        <div className="col-12">
+          <label className="form-label small mb-1">Body</label>
+          <textarea className="form-control" rows={5} value={body} maxLength={8000} onChange={(e) => setBody(e.target.value)} />
+        </div>
+        <div className="col-md-7">
+          <label className="form-label small mb-1">Link (optional)</label>
+          <input className="form-control" value={linkUrl} placeholder="https:// video or course link" onChange={(e) => setLinkUrl(e.target.value)} />
+        </div>
+        <div className="col-md-5">
+          <label className="form-label small mb-1">Image (optional, JPEG PNG WEBP GIF, 8 MB)</label>
+          <input
+            className="form-control"
+            type="file"
+            accept="image/jpeg,image/png,image/webp,image/gif"
+            onChange={(e) => { setFile(e.target.files?.[0] || null); setRemoveImage(false); }}
+          />
+          {initial?.image_url && !file && !removeImage && (
+            <button type="button" className="btn btn-link btn-sm px-0" onClick={() => setRemoveImage(true)}>Remove current image</button>
+          )}
+          {removeImage && <div className="small text-muted">The image will be removed when you save.</div>}
+        </div>
+      </div>
+      <div className="d-flex gap-2 mt-3">
+        <button type="submit" className="btn btn-primary" disabled={working}>{working ? 'Saving…' : (submitLabel || 'Publish')}</button>
+        {onCancel && <button type="button" className="btn btn-light" disabled={working} onClick={onCancel}>Cancel</button>}
+      </div>
+    </form>
+  );
+}

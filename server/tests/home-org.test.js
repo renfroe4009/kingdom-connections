@@ -530,7 +530,7 @@ async function run() {
   });
 
   await test('migration is idempotent and has no destructive SQL', async () => {
-    for (const file of ['001_home_org_foundation.js', '002_sponsor_directory.js', '003_org_portal_sponsors.js']) {
+    for (const file of ['001_home_org_foundation.js', '002_sponsor_directory.js', '003_org_portal_sponsors.js', '004_org_feed_follows.js']) {
       const src = fs.readFileSync(path.join(serverSrc, 'migrations', file), 'utf8');
       assert(!/DROP\s+TABLE/i.test(src), `${file} no drop table`);
       assert(!/\bTRUNCATE\b/i.test(src), `${file} no truncate`);
@@ -538,9 +538,9 @@ async function run() {
     }
     const db = { query: mockQuery };
     const first = await applyMigrations(db, { log() {} });
-    assertEq(first.applied, ['001_home_org_foundation', '002_sponsor_directory', '003_org_portal_sponsors'], 'applied once');
+    assertEq(first.applied, ['001_home_org_foundation', '002_sponsor_directory', '003_org_portal_sponsors', '004_org_feed_follows'], 'applied once');
     const second = await applyMigrations(db, { log() {} });
-    assertEq(second.skipped, ['001_home_org_foundation', '002_sponsor_directory', '003_org_portal_sponsors'], 'skipped second time');
+    assertEq(second.skipped, ['001_home_org_foundation', '002_sponsor_directory', '003_org_portal_sponsors', '004_org_feed_follows'], 'skipped second time');
     assertEq(second.applied.length, 0, 'not applied twice');
     assert(!state.queries.some((sql) => /DROP\s+TABLE|TRUNCATE|DELETE\s+FROM/i.test(sql)), 'runner issued no destructive SQL');
   });
