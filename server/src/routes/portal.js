@@ -18,6 +18,7 @@ const { maybeSendReceiptEmail } = require('../services/receipts');
 const { wontRenewSql } = require('../services/membershipTerms');
 const { passwordSchema, hashPassword, isPasswordBreached, BCRYPT_COST } = require('../services/passwordPolicy');
 const { notifyMemberChange } = require('../services/ppWebhooks');
+const homeOrg = require('../services/homeOrg');
 
 // Require the user to be in the 'portal' role (in addition to an admin bypass)
 function requirePortal(req, res, next) {
@@ -176,6 +177,8 @@ const registerSchema = z.object({
   first_name: z.string().min(1),
   last_name:  z.string().min(1),
   phone:      z.string().optional().nullable(),
+  partner:    z.string().max(80).optional().nullable(),
+  code:       z.string().max(32).optional().nullable(),
 });
 
 router.post('/register', registerLimiter, async (req, res, next) => {
@@ -228,6 +231,12 @@ router.post('/register', registerLimiter, async (req, res, next) => {
        VALUES (:uid, (SELECT id FROM roles WHERE name='portal'))`,
       { uid: userId }
     );
+
+    if (d.partner || d.code) {
+      try {
+        await homeOrg.attributeSignup({ contactId, partner: d.partner, code: d.code, userId });
+      } catch (_err) { /* attribution must not fail registration */ }
+    }
 
     const origin = (process.env.CLIENT_ORIGIN || 'http://localhost:5173').split(',')[0].trim();
     const verifyUrl = `${origin}/portal/verify-email?token=${rawToken}`;

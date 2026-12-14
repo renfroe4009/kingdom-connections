@@ -383,15 +383,20 @@ CREATE TABLE `contacts` (
   `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   `google_drive_folder_id` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT 'Google Shared Drive folder ID linked to this contact',
+  `home_org_id` int unsigned DEFAULT NULL COMMENT 'Kingdom Partner Home Org. NULL means Kingdom Direct. Not the billing org.',
+  `home_org_set_at` datetime DEFAULT NULL,
+  `home_org_source` enum('signup_link','code','admin','import','migration','self_select') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   PRIMARY KEY (`id`),
   KEY `idx_contacts_org` (`organization_id`),
   KEY `idx_contacts_owner` (`owner_id`),
   KEY `idx_contacts_email` (`email`),
   KEY `idx_contacts_name` (`last_name`,`first_name`),
   KEY `idx_contacts_merged_into` (`merged_into_id`),
+  KEY `idx_contacts_home_org` (`home_org_id`),
   CONSTRAINT `fk_contacts_merged_into` FOREIGN KEY (`merged_into_id`) REFERENCES `contacts` (`id`) ON DELETE SET NULL,
   CONSTRAINT `fk_contacts_org` FOREIGN KEY (`organization_id`) REFERENCES `organizations` (`id`) ON DELETE SET NULL,
-  CONSTRAINT `fk_contacts_owner` FOREIGN KEY (`owner_id`) REFERENCES `users` (`id`) ON DELETE SET NULL
+  CONSTRAINT `fk_contacts_owner` FOREIGN KEY (`owner_id`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_contacts_home_org` FOREIGN KEY (`home_org_id`) REFERENCES `organizations` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 DROP TABLE IF EXISTS `csv_import_jobs`;
@@ -2354,6 +2359,88 @@ CREATE TABLE `website_versions` (
   CONSTRAINT `fk_website_versions_page` FOREIGN KEY (`page_id`) REFERENCES `website_pages` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `partner_signup_links`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `partner_signup_links` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `organization_id` int unsigned NOT NULL,
+  `code` varchar(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `label` varchar(120) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `is_active` tinyint(1) NOT NULL DEFAULT '1',
+  `expires_at` datetime DEFAULT NULL,
+  `default_tier_id` int unsigned DEFAULT NULL,
+  `use_count` int unsigned NOT NULL DEFAULT '0',
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_partner_signup_links_code` (`code`),
+  KEY `idx_partner_signup_links_org` (`organization_id`),
+  CONSTRAINT `fk_partner_signup_links_org` FOREIGN KEY (`organization_id`) REFERENCES `organizations` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_partner_signup_links_tier` FOREIGN KEY (`default_tier_id`) REFERENCES `membership_tiers` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `partner_profiles`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `partner_profiles` (
+  `organization_id` int unsigned NOT NULL,
+  `status` enum('invited','active','paused','ended') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'invited',
+  `slug` varchar(80) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `signup_code` varchar(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `program_start_date` date DEFAULT NULL,
+  `requires_review` tinyint(1) NOT NULL DEFAULT '1',
+  `primary_contact_id` int unsigned DEFAULT NULL,
+  `primary_contact_name` varchar(150) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `primary_contact_title` varchar(150) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `agreement_signed_at` date DEFAULT NULL,
+  `w9_received_at` date DEFAULT NULL,
+  `payment_method_note` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`organization_id`),
+  UNIQUE KEY `uq_partner_profiles_slug` (`slug`),
+  UNIQUE KEY `uq_partner_profiles_signup_code` (`signup_code`),
+  KEY `idx_partner_profiles_status` (`status`),
+  KEY `idx_partner_profiles_primary_contact` (`primary_contact_id`),
+  CONSTRAINT `fk_partner_profiles_org` FOREIGN KEY (`organization_id`) REFERENCES `organizations` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_partner_profiles_contact` FOREIGN KEY (`primary_contact_id`) REFERENCES `contacts` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `home_org_history`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `home_org_history` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `contact_id` int unsigned NOT NULL,
+  `from_org_id` int unsigned DEFAULT NULL,
+  `to_org_id` int unsigned DEFAULT NULL,
+  `changed_by` int unsigned DEFAULT NULL,
+  `source` enum('signup_link','code','admin','import','migration','self_select') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `reason` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `changed_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_home_org_history_contact` (`contact_id`,`changed_at`),
+  KEY `idx_home_org_history_to` (`to_org_id`),
+  CONSTRAINT `fk_home_org_history_contact` FOREIGN KEY (`contact_id`) REFERENCES `contacts` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_home_org_history_from` FOREIGN KEY (`from_org_id`) REFERENCES `organizations` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_home_org_history_to` FOREIGN KEY (`to_org_id`) REFERENCES `organizations` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_home_org_history_user` FOREIGN KEY (`changed_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `schema_migrations`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `schema_migrations` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `name` varchar(190) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `applied_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_schema_migrations_name` (`name`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+INSERT INTO `schema_migrations` (`name`) VALUES ('001_home_org_foundation');
+
 /*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;
 
 /*!40101 SET SQL_MODE=@OLD_SQL_MODE */;

@@ -18,6 +18,14 @@ const { requirePortal } = require('./portal');
 const { ensureConstituentTag, notifyMembershipEvent } = require('../services/constituents');
 const moduleSettings = require('../services/moduleSettings');
 const { membershipTerms } = require('../services/membershipTerms');
+const homeOrg = require('../services/homeOrg');
+
+async function attributeSignupIfPresent(contactId, body) {
+  if (!body?.partner && !body?.code) return;
+  try {
+    await homeOrg.attributeSignup({ contactId, partner: body.partner, code: body.code });
+  } catch (_err) { /* attribution must not fail a captured signup */ }
+}
 
 const router = express.Router();
 
@@ -86,10 +94,13 @@ router.post('/public/signup-intent', async (req, res, next) => {
     );
     if (!tier) return res.status(400).json({ error: 'Unknown or inactive membership tier' });
 
+    const intentPayload = { tier_slug: body.tier_slug, donor, frequency: membershipTerms(body.frequency).frequency };
+    if (body.partner) intentPayload.partner = String(body.partner).slice(0, 80);
+    if (body.code) intentPayload.code = String(body.code).slice(0, 32);
     const [ins] = await db.query(
       `INSERT INTO payment_intents (kind, surface, payload, expires_at)
        VALUES ('vault', 'membership', CAST(:payload AS JSON), DATE_ADD(NOW(), INTERVAL 30 MINUTE))`,
-      { payload: JSON.stringify({ tier_slug: body.tier_slug, donor, frequency: membershipTerms(body.frequency).frequency }) }
+      { payload: JSON.stringify(intentPayload) }
     );
     res.json({ intentId: ins.insertId });
   } catch (err) { next(err); }
@@ -273,6 +284,7 @@ router.post('/public/signup', async (req, res, next) => {
 
     await ensureConstituentTag(contactId, 'Member');
     await notifyMembershipEvent('membership.started', contactId, { tierName: tier.name, amount });
+    await attributeSignupIfPresent(contactId, body);
 
     res.status(201).json({ ok: true, subscriptionId: sub.insertId, receipt_token: receiptToken });
   } catch (err) { next(err); }
@@ -424,6 +436,7 @@ router.post('/public/signup-saved', requireAuth, requirePortal, async (req, res,
 
     await ensureConstituentTag(contactId, 'Member');
     await notifyMembershipEvent('membership.started', contactId, { tierName: tier.name, amount });
+    await attributeSignupIfPresent(contactId, body);
 
     res.status(201).json({ ok: true, subscriptionId: sub.insertId, receipt_token: receiptToken });
   } catch (err) { next(err); }
@@ -443,6 +456,20 @@ const MEMBER_SELECT = `
     LEFT JOIN organizations o ON o.id = s.organization_id
 `;
 
+const MEMBER_SELECT_WITH_SPONSOR = `
+  SELECT s.id AS subscription_id, s.name, s.status, s.next_run_date, s.start_date, s.end_date,
+         t.id AS tier_id, t.name AS tier_name, t.price, s.interval_unit, s.interval_count, s.auto_charge,
+         c.id AS contact_id, CONCAT_WS(' ', c.first_name, c.last_name) AS contact_name, c.email AS contact_email,
+         o.id AS organization_id, o.name AS organization_name,
+         c.home_org_id AS sponsor_org_id,
+         COALESCE(ho.name, 'Kingdom Direct') AS sponsor_name
+    FROM subscriptions s
+    JOIN membership_tiers t ON t.id = s.membership_tier_id
+    LEFT JOIN contacts c ON c.id = s.contact_id
+    LEFT JOIN organizations o ON o.id = s.organization_id
+    LEFT JOIN organizations ho ON ho.id = c.home_org_id
+`;
+
 router.get('/admin', requireAuth, requirePermission('membership.read'), async (req, res, next) => {
   try {
     const { tier_id, status } = req.query;
@@ -450,8 +477,18 @@ router.get('/admin', requireAuth, requirePermission('membership.read'), async (r
     const params = {};
     if (tier_id) { where.push('s.membership_tier_id = :tier_id'); params.tier_id = tier_id; }
     if (status)  { where.push('s.status = :status'); params.status = status; }
+    const homeOrgOn = await homeOrg.homeOrgReady();
+    if (homeOrgOn && req.query.sponsor) {
+      const raw = String(req.query.sponsor);
+      if (raw === 'direct') where.push('c.home_org_id IS NULL');
+      else if (/^\d+$/.test(raw)) {
+        where.push('c.home_org_id = :sponsor_org_id');
+        params.sponsor_org_id = Number(raw);
+      }
+    }
+    const select = homeOrgOn ? MEMBER_SELECT_WITH_SPONSOR : MEMBER_SELECT;
     const [rows] = await db.query(
-      `${MEMBER_SELECT} WHERE ${where.join(' AND ')} ORDER BY s.created_at DESC`, params
+      `${select} WHERE ${where.join(' AND ')} ORDER BY s.created_at DESC`, params
     );
     res.json({ rows });
   } catch (err) { next(err); }
@@ -479,7 +516,22 @@ router.get('/admin/summary', requireAuth, requirePermission('membership.read'), 
         ORDER BY t.sort_order, t.price`
     );
     const annualRevenue = byTier.reduce((acc, t) => acc + Number(t.annual_revenue || 0), 0);
-    res.json({ totals, byTier, annualRevenue });
+    const payload = { totals, byTier, annualRevenue };
+    if (await homeOrg.homeOrgReady()) {
+      const [bySponsor] = await db.query(
+        `SELECT COALESCE(ho.name, 'Kingdom Direct') AS sponsor_name,
+                c.home_org_id AS sponsor_org_id,
+                COUNT(*) AS member_count
+           FROM subscriptions s
+           LEFT JOIN contacts c ON c.id = s.contact_id
+           LEFT JOIN organizations ho ON ho.id = c.home_org_id
+          WHERE s.membership_tier_id IS NOT NULL AND s.status = 'active'
+          GROUP BY c.home_org_id, ho.name
+          ORDER BY member_count DESC, sponsor_name ASC`
+      );
+      payload.by_sponsor = bySponsor;
+    }
+    res.json(payload);
   } catch (err) { next(err); }
 });
 
