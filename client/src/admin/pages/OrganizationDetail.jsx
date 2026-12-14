@@ -20,6 +20,8 @@ import TagEditor from '../components/TagEditor.jsx';
 import SearchableSelect from '../../components/SearchableSelect.jsx';
 import MergeModal from '../components/MergeModal.jsx';
 import RecordDonationModal from '../components/RecordDonationModal.jsx';
+import PartnerProgramCard from '../components/PartnerProgramCard.jsx';
+import { fetchHomeOrgEnabled } from '../../utils/homeOrgFlag.js';
 
 const emptyContact = { first_name: '', last_name: '', email: '', phone: '', title: '' };
 const emptyDeal = { name: '', amount: '', expected_close_date: '', pipeline_id: null, stage_id: null };
@@ -33,6 +35,7 @@ export default function OrganizationDetail() {
   const navigate = useNavigate();
   const { can } = useAuth();
   const [data, setData] = useState(null);
+  const [homeOrgOn, setHomeOrgOn] = useState(false);
   const [appEnabledBusy, setAppEnabledBusy] = useState(false);
   const [editShow, setEditShow] = useState(false);
   const [form, setForm] = useState({});
@@ -93,6 +96,7 @@ export default function OrganizationDetail() {
     api.get(`/organizations/${id}/timeline`).then((r) => setTimeline(r.data.events || [])).catch(() => {});
   }
   useEffect(() => { load(); /* eslint-disable-next-line */ }, [id]);
+  useEffect(() => { fetchHomeOrgEnabled().then((flag) => setHomeOrgOn(flag.enabled)); }, []);
 
   // Standalone toggle — kept independent of the big edit-modal save flow
   // (same pattern as Settings → Security's MFA switch) so flipping mobile
@@ -401,6 +405,10 @@ export default function OrganizationDetail() {
           This organization was merged into another record.{' '}
           <Link to={`/admin/organizations/${organization.merged_into_id}`}>View merged record →</Link>
         </div>
+      )}
+
+      {homeOrgOn && (
+        <PartnerProgramCard organizationId={organization.id} canWrite={can('partners.write')} />
       )}
 
       <div className="row">

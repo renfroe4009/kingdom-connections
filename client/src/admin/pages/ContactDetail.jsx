@@ -21,6 +21,8 @@ import { parseApiError } from '../../utils/apiError.js';
 import { isBlank } from '../../utils/validation.js';
 import { wontRenew } from '../../utils/membershipTerms.js';
 import FormErrorBanner from '../../components/FormErrorBanner.jsx';
+import HomeOrgPanel from '../components/HomeOrgPanel.jsx';
+import { fetchHomeOrgEnabled } from '../../utils/homeOrgFlag.js';
 
 function Req() {
   return <span className="text-danger ms-1">*</span>;
@@ -35,6 +37,7 @@ export default function ContactDetail() {
   const { smtp: smtpActive, sms: smsActive, google: googleConnected } = useIntegrations();
   const { confirm, dialog: confirmDialog } = useConfirm();
   const [data, setData] = useState(null);
+  const [homeOrgOn, setHomeOrgOn] = useState(false);
   const [noteBody, setNoteBody] = useState('');
   const [orgs, setOrgs] = useState([]);
   const [editShow, setEditShow] = useState(false);
@@ -80,6 +83,7 @@ export default function ContactDetail() {
     api.get(`/contacts/${id}/timeline`).then((r) => setTimeline(r.data.events || [])).catch(() => {});
   }
   useEffect(() => { load(); loadFundraising(); /* eslint-disable-next-line */ }, [id]);
+  useEffect(() => { fetchHomeOrgEnabled().then((flag) => setHomeOrgOn(flag.enabled)); }, []);
   useEffect(() => { api.get('/organizations', { params: { pageSize: 200 } }).then((r) => setOrgs(r.data.rows)).catch(() => {}); }, []);
 
   async function createHousehold() {
@@ -287,6 +291,7 @@ export default function ContactDetail() {
               </dl>
             </div>
           </div>
+          {homeOrgOn && <HomeOrgPanel contactId={id} canAssign={can('partners.write')} />}
           <TagEditor
             entityType="contact"
             entityId={id}

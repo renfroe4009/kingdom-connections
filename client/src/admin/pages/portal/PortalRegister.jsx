@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import BrandMark from '../../components/BrandMark.jsx';
 import api from '../../../api/client.js';
@@ -16,6 +16,26 @@ export default function PortalRegister() {
   const [form, setForm] = useState({ first_name: '', last_name: '', email: searchParams.get('email') || '', phone: '', password: '', confirm: '' });
   const [err, setErr]   = useState('');
   const [busy, setBusy] = useState(false);
+  const [partnerName, setPartnerName] = useState('');
+  const [partnerFields, setPartnerFields] = useState(null);
+
+  useEffect(() => {
+    const partner = searchParams.get('partner') || '';
+    const code = searchParams.get('code') || '';
+    if (!partner && !code) return;
+    let cancelled = false;
+    api.get('/partners/public/resolve', { params: { partner, code } })
+      .then(({ data }) => {
+        if (cancelled || !data?.enabled || !data?.found) return;
+        setPartnerName(data.name || '');
+        const fields = {};
+        if (partner) fields.partner = partner;
+        if (code) fields.code = code;
+        setPartnerFields(fields);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [searchParams]);
 
   async function submit(e) {
     e.preventDefault();
@@ -26,6 +46,7 @@ export default function PortalRegister() {
       await api.post('/portal/register', {
         first_name: form.first_name, last_name: form.last_name,
         email: form.email, phone: form.phone || null, password: form.password,
+        ...(partnerFields || {}),
       });
       setView('sent');
     } catch (e) {
@@ -46,6 +67,7 @@ export default function PortalRegister() {
             <form onSubmit={submit}>
               <h5 className="mb-1">Create your account</h5>
               <p className="text-muted small mb-3">See your giving history, manage payment methods, and more.</p>
+              {partnerName && <p className="small mb-3">Kingdom Partner: {partnerName}</p>}
               <div className="row g-2 mb-2">
                 <div className="col-6">
                   <label className="form-label fw-semibold">First name</label>

@@ -111,17 +111,56 @@ export default function GiveWidgetBlock({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [done, setDone] = useState(false);
+  const [partnerAttr, setPartnerAttr] = useState(null);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const partner = params.get('partner') || '';
+    const code = params.get('code') || '';
+    if (!partner && !code) return;
+    let cancelled = false;
+    api.get('/partners/public/resolve', { params: { partner, code } })
+      .then(({ data }) => {
+        if (cancelled || !data?.enabled || !data?.found) return;
+        const fields = { name: data.name, default_tier_slug: data.default_tier_slug || null };
+        if (partner) fields.partner = partner;
+        if (code) fields.code = code;
+        setPartnerAttr(fields);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
 
   // Switching tab re-picks that tab's first preset, so the selection can
   // never point at a price/tier the new tab doesn't offer.
   useEffect(() => {
     if (presets.length) {
-      setAmount(Number(presets[0].value));
-      setTierSlug(presets[0].tierSlug || null);
+      const preferred = partnerAttr?.default_tier_slug
+        ? presets.find((preset) => preset.tierSlug === partnerAttr.default_tier_slug)
+        : null;
+      const pick = preferred || presets[0];
+      setAmount(Number(pick.value));
+      setTierSlug(pick.tierSlug || null);
       setCustom('');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tabIndex, tiersLoaded]);
+  }, [tabIndex, tiersLoaded, partnerAttr]);
+
+  useEffect(() => {
+    const slug = partnerAttr?.default_tier_slug;
+    if (!slug || !tiersLoaded) return;
+    const idx = tiers.findIndex((tier) => tier.slug === slug);
+    if (idx === -1) return;
+    const tabI = tabList.findIndex((tab) => {
+      if (tab.kind !== 'membership') return false;
+      const from = Math.max(0, Number(tab.skip) || 0);
+      const count = Number(tab.limit) || 0;
+      const to = count > 0 ? from + count : tiers.length;
+      return idx >= from && idx < to;
+    });
+    if (tabI >= 0) setTabIndex(tabI);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [partnerAttr, tiersLoaded]);
 
   useEffect(() => {
     if (!coverFeesOption) return;
@@ -183,7 +222,13 @@ export default function GiveWidgetBlock({
 
     if (isMembership) {
       if (!tierSlug) return setError('Choose a membership level.');
-      setMembershipSignup({ tierSlug, donor, frequency });
+      setMembershipSignup({
+        tierSlug,
+        donor,
+        frequency,
+        ...(partnerAttr?.partner ? { partner: partnerAttr.partner } : {}),
+        ...(partnerAttr?.code ? { code: partnerAttr.code } : {}),
+      });
       return;
     }
     if (frequency === 'monthly') {
@@ -243,6 +288,7 @@ export default function GiveWidgetBlock({
     <div ref={ref} id={domId} className={cx('donate-panel', customClass)}>
       {heading && <h3 className="donate-panel__heading">{heading}</h3>}
       {blurb && <p className="donate-panel__blurb">{blurb}</p>}
+      {partnerAttr?.name && <p className="form-note">Kingdom Partner: {partnerAttr.name}</p>}
 
       {done ? (
         <div className="form-note">{thankYouText}</div>
