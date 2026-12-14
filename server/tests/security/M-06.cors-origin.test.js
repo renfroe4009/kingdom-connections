@@ -6,19 +6,21 @@
 // something that becomes exploitable if a future cookie/refresh-token
 // change is made.
 //
-// Fixed: server/src/index.js's CORS origin-delegate now requires a real,
+// Fixed: server/src/corsOrigin.js (mounted from index.js) requires a real,
 // allowlisted Origin for every route EXCEPT webhook paths (Authorize.net,
 // Valor, Twilio, ConnectWise — genuine server-to-server callers that
 // authenticate by HMAC signature and never send Origin), /api/health
 // (Railway's own uptime probe is a plain HTTP check, not a browser request
-// — rejecting it would look identical to the service being down), and —
-// caught as a real regression immediately after this first shipped — any
-// request with no Origin at all when NODE_ENV !== 'production'. The
-// client's Vite dev server proxies /api same-origin (changeOrigin: true
-// rewrites Host, never adds Origin), so every API call the client makes
-// in local dev has no Origin header, and enforcing this in dev broke the
-// site outright. Production still enforces strictly — a real cross-origin
-// browser request there does carry a real Origin.
+// — rejecting it would look identical to the service being down), GET and
+// HEAD of /api/website/media/file/<key> (an <img> sends no Origin; see
+// media-file-cors.test.js), and — caught as a real regression immediately
+// after this first shipped — any request with no Origin at all when
+// NODE_ENV !== 'production'. The client's Vite dev server proxies /api
+// same-origin (changeOrigin: true rewrites Host, never adds Origin), so
+// every API call the client makes in local dev has no Origin header, and
+// enforcing this in dev broke the site outright. Production still
+// enforces strictly everywhere else — a real cross-origin browser request
+// there does carry a real Origin.
 //
 // Run:  node server/tests/security/M-06.cors-origin.test.js
 // =============================================================================
@@ -84,12 +86,12 @@ async function check(name, fn) {
   });
 
   await check('in PRODUCTION, a no-Origin request to a normal route is still rejected (the dev exemption does not apply)', () => {
-    // Replicates the exact decision logic in index.js without needing to
-    // restart the live server under a different NODE_ENV.
-    const NO_ORIGIN_OK_PATH = /\/webhook(\/|$)|^\/api\/health$/;
-    function decide(path, origin, nodeEnv) {
-      const noOriginOk = !origin && (NO_ORIGIN_OK_PATH.test(path) || nodeEnv !== 'production');
-      return Boolean((origin && [ALLOWED_ORIGIN].includes(origin)) || noOriginOk);
+    // The live server in this suite is not production. Call the same
+    // decision index.js mounts, with NODE_ENV passed in.
+    const { corsOriginAllowed } = require('../../src/corsOrigin');
+    const allowedOrigins = [ALLOWED_ORIGIN];
+    function decide(path, origin, nodeEnv, method = 'GET') {
+      return corsOriginAllowed({ path, method, origin, nodeEnv, allowedOrigins });
     }
     if (decide('/api/roles', undefined, 'production')) {
       throw new Error('a no-Origin request to a normal route should be rejected when NODE_ENV=production');
@@ -99,6 +101,16 @@ async function check(name, fn) {
     }
     if (!decide('/api/health', undefined, 'production')) {
       throw new Error('/api/health must stay exempt even in production');
+    }
+    const media = '/api/website/media/file/media/library/2020-01-01/0123456789abcdef0123456789abcdef01234567.png';
+    if (!decide(media, undefined, 'production', 'GET')) {
+      throw new Error('GET of a media file with no Origin must be allowed in production');
+    }
+    if (!decide(media, undefined, 'production', 'HEAD')) {
+      throw new Error('HEAD of a media file with no Origin must be allowed in production');
+    }
+    if (decide(media, undefined, 'production', 'POST')) {
+      throw new Error('POST of a media file with no Origin must stay rejected in production');
     }
   });
 

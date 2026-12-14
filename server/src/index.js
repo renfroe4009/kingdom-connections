@@ -9,6 +9,7 @@ const morgan = require('morgan');
 
 const { db, pingDb } = require('./db');
 const errorHandler = require('./middleware/errorHandler');
+const { createCorsDelegate } = require('./corsOrigin');
 
 // Refuse to boot with NODE_ENV misconfigured on a real deployment (security
 // remediation M-01) — the error handler only hides stack traces and returns
@@ -155,16 +156,17 @@ const allowedOrigins = (process.env.CLIENT_ORIGIN || 'http://localhost:5173')
 // for a browser to attach automatically to a no-Origin request), but it's
 // unnecessary defense-in-depth loss, and the audit specifically flags it as
 // something that becomes exploitable if a future refresh-token/cookie
-// change is ever made. Webhook routes (Authorize.net, Valor, Twilio,
-// ConnectWise) are genuinely server-to-server — they authenticate by HMAC
-// signature, never send an Origin, and must keep working — everything else
-// now requires a real, allowlisted Origin.
-// /api/health is exempt alongside webhooks — Railway's own uptime probe (and
-// any external monitor) is a plain HTTP health check, not a browser
-// request, and never sends an Origin header. Rejecting it here would look
-// identical to the service actually being down.
+// change is ever made. The decision lives in ./corsOrigin.js.
 //
-// Regression fix, caught immediately after this shipped: in LOCAL DEV, the
+// Missing Origin is allowed for webhook paths (Authorize.net, Valor, Twilio,
+// ConnectWise — HMAC, never send Origin), GET /api/health (uptime probes),
+// and GET/HEAD of /api/website/media/file/<key> only. Browsers do not send
+// Origin for an <img>, and staging serves media-library files (sponsor
+// logos included) from that route. Production R2 public URLs skip it.
+// Other methods on that path, and every other route, still require an
+// allowlisted Origin when NODE_ENV is production.
+//
+// Regression fix, caught immediately after M-06 shipped: in LOCAL DEV, the
 // client's Vite dev server proxies `/api` to this server same-origin
 // (vite.config.js, `changeOrigin: true`) — the browser's own request to
 // `/api/...` is same-origin relative to the client's own port, so it never
@@ -174,19 +176,10 @@ const allowedOrigins = (process.env.CLIENT_ORIGIN || 'http://localhost:5173')
 // makes locally. Outside production the client and API are typically two
 // origins for real (e.g. a Vercel-served SPA calling a separate API host),
 // so a real cross-origin browser request there still carries a real
-// Origin — this exemption only ever matters for the same-machine dev-proxy
-// case. Matches the existing NODE_ENV !== 'production' convention already
-// used elsewhere in this file (e.g. publicPaymentLimiter's `skip`).
-const NO_ORIGIN_OK_PATH = /\/webhook(\/|$)|^\/api\/health$/;
-app.use(cors((req, cb) => {
-  const origin = req.headers.origin;
-  const noOriginOk = !origin && (NO_ORIGIN_OK_PATH.test(req.path) || process.env.NODE_ENV !== 'production');
-  const allowed = (origin && allowedOrigins.includes(origin)) || noOriginOk;
-  if (allowed) return cb(null, { origin: true, credentials: true });
-  const err = new Error(origin ? `CORS: origin ${origin} not allowed` : 'CORS: Origin header required');
-  err.status = 403;
-  cb(err);
-}));
+// Origin — the dev exemption only ever matters for the same-machine
+// dev-proxy case. Matches the existing NODE_ENV !== 'production' convention
+// already used elsewhere in this file (e.g. publicPaymentLimiter's `skip`).
+app.use(cors(createCorsDelegate({ allowedOrigins, nodeEnv: process.env.NODE_ENV })));
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 app.use(morgan(process.env.NODE_ENV === 'production' ? 'combined' : 'dev'));
