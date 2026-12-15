@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import api from '../../../api/client.js';
 import SponsorCard from '../../../components/SponsorCard.jsx';
 import { parseApiError } from '../../../utils/apiError.js';
@@ -8,6 +9,8 @@ import OrgPostsPanel from './OrgPostsPanel.jsx';
 import ModerationQueue from '../../../components/ModerationQueue.jsx';
 import OrgLearningReport from '../../../components/OrgLearningReport.jsx';
 import { formatCentralTime } from '../../../utils/date.js';
+import ReportButton from '../../../components/ReportButton.jsx';
+import LmsOrgAccessCard from '../../../components/LmsOrgAccessCard.jsx';
 
 function money(value) {
   return `$${Number(value || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -35,7 +38,7 @@ async function downloadCsv(path, params, filename) {
   URL.revokeObjectURL(href);
 }
 
-function OrgPrayerList() {
+function OrgPrayerList({ readOnly }) {
   const [list, setList] = useState({ rows: [], total: 0, pageSize: 25 });
   const [page, setPage] = useState(1);
   const [err, setErr] = useState('');
@@ -63,6 +66,9 @@ function OrgPrayerList() {
               {row.kc_hidden ? ' · Hidden by Kingdom Connections' : ''}
             </div>
             <div style={{ whiteSpace: 'pre-wrap' }}>{row.body}</div>
+            {row.visibility === 'org_feed' && row.status === 'published' && (
+              <ReportButton itemType="prayer_request" itemId={row.id} readOnly={readOnly} />
+            )}
           </div>
         ))}
         {(list.rows || []).length === 0 && <div className="empty-state">No prayer requests.</div>}
@@ -136,7 +142,15 @@ function ModerationSettings({ readOnly }) {
 export default function PortalOrganization() {
   const { impersonating } = useAuth();
   const readOnly = !!impersonating?.portal_view_as;
-  const [tab, setTab] = useState('members');
+  const [params, setParams] = useSearchParams();
+  const tab = params.get('tab') || 'members';
+  const section = params.get('section') || 'waiting';
+  function setTab(next) {
+    const nextParams = new URLSearchParams(params);
+    nextParams.set('tab', next);
+    if (next !== 'queue') nextParams.delete('section');
+    setParams(nextParams, { replace: true });
+  }
   const [org, setOrg] = useState(null);
   const [err, setErr] = useState('');
   const [members, setMembers] = useState({ rows: [], total: 0, page: 1, pageSize: 25 });
@@ -280,8 +294,8 @@ export default function PortalOrganization() {
       {tab === 'posts' && <OrgPostsPanel readOnly={readOnly} />}
       {tab === 'queue' && org.role === 'admin' && (
         <div className="d-flex flex-column gap-3">
-          <ModerationQueue queuePath="/portal/org/queue" readOnly={readOnly || !org.can_moderate} onChanged={loadOrg} />
-          <OrgPrayerList />
+          <ModerationQueue queuePath="/portal/org/queue" readOnly={readOnly || !org.can_moderate} onChanged={loadOrg} initialSection={section} />
+          <OrgPrayerList readOnly={readOnly} />
         </div>
       )}
 
@@ -395,6 +409,11 @@ export default function PortalOrganization() {
 
       {tab === 'settings' && (
         <div className="row g-3">
+          {org.role === 'admin' && (
+            <div className="col-12">
+              <LmsOrgAccessCard path="/portal/org/lms-access" organizationId={org.organization?.id} readOnly={readOnly || !org.can_moderate} />
+            </div>
+          )}
           <div className="col-lg-6">
             <div className="card"><div className="card-body">
               <h6 className="small text-uppercase text-muted">Sponsor card</h6>

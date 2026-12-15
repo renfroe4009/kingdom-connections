@@ -15,6 +15,15 @@ function statusLabel(row) {
   return parts.join(' · ');
 }
 
+function libraryLabel(row) {
+  const sub = row.library_submission;
+  if (!sub) return '';
+  if (sub.status === 'pending') return 'Submitted to Kingdom Connections · waiting';
+  if (sub.status === 'approved') return 'In the Kingdom Connections library';
+  if (sub.status === 'rejected') return `Not added to Kingdom Connections${sub.review_note ? ` · ${sub.review_note}` : ''}`;
+  return '';
+}
+
 export default function OrgPostsPanel({ readOnly }) {
   const [type, setType] = useState('');
   const [page, setPage] = useState(1);
@@ -60,6 +69,17 @@ export default function OrgPostsPanel({ readOnly }) {
     setEditing(null);
     toast('Post saved', 'success');
     await load();
+  }
+
+  async function submitLibrary(row) {
+    setErr('');
+    try {
+      await api.post(`/portal/org/posts/${row.id}/library`);
+      toast('Submitted to Kingdom Connections. It stays here until staff approve it.', 'success');
+      await load();
+    } catch (error) {
+      setErr(parseApiError(error, 'Could not submit that post'));
+    }
   }
 
   async function setStatus(row, orgStatus) {
@@ -127,7 +147,10 @@ export default function OrgPostsPanel({ readOnly }) {
                       <PostLink url={row.link_url} />
                     </td>
                     <td>{postTypeLabel(row.type)}</td>
-                    <td>{statusLabel(row)}</td>
+                    <td>
+                      {statusLabel(row)}
+                      {libraryLabel(row) && <div className="small text-muted">{libraryLabel(row)}</div>}
+                    </td>
                     <td className="small text-muted">
                       {row.type === 'class' && `Started ${row.started_count || 0} · Completed ${row.completed_count || 0}`}
                       {row.type === 'event' && `Yes ${row.rsvp_counts?.yes || 0} · Maybe ${row.rsvp_counts?.maybe || 0} · No ${row.rsvp_counts?.no || 0}`}
@@ -138,6 +161,10 @@ export default function OrgPostsPanel({ readOnly }) {
                           <button type="button" className="btn btn-sm btn-light" onClick={() => setAttendeesFor(attendeesFor === row.id ? null : row.id)}>
                             Attendees
                           </button>
+                        )}
+                        {list.can_moderate && !readOnly && row.org_status === 'published' && !row.moderation_status && !row.kc_hidden
+                          && row.library_submission?.status !== 'pending' && row.library_submission?.status !== 'approved' && (
+                          <button type="button" className="btn btn-sm btn-light" onClick={() => submitLibrary(row)}>Submit to Kingdom Connections</button>
                         )}
                         {canEdit && (
                           <>

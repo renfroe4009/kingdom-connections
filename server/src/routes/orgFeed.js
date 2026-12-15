@@ -17,6 +17,11 @@ const { validateUploadedFile } = require('../services/uploadValidation');
 const feed = require('../services/orgFeed');
 const interactions = require('../services/orgInteractions');
 const learning = require('../services/orgLearning');
+const reports = require('../services/orgReports');
+const notifications = require('../services/orgNotifications');
+const library = require('../services/orgLibrary');
+const lmsAccess = require('../services/lmsOrgAccess');
+const { round9Ready } = require('../services/orgRound9');
 
 const portalRouter = express.Router();
 const staffRouter = express.Router();
@@ -64,6 +69,20 @@ const settingsSchema = z.object({
 const kcSettingsSchema = z.object({ comment_mode: z.enum(['auto', 'approval']) }).strict();
 const rejectSchema = z.object({ note: z.string().max(500).optional().nullable() }).strict();
 const queueKind = z.enum(['comment', 'prayer_request', 'post']);
+const reportSchema = z.object({
+  item_type: z.enum(['post', 'comment', 'prayer_request']),
+  item_id: z.number().int().positive(),
+  reason: z.enum(['spam', 'inappropriate', 'other']),
+  note: z.string().max(500).optional().nullable(),
+}).strict();
+const libraryApproveSchema = z.object({
+  title: z.string().max(400).optional(),
+  body: z.string().max(20000).optional(),
+  link_url: z.string().max(500).nullable().optional(),
+}).strict();
+const libraryRejectSchema = z.object({ note: z.string().min(1).max(500) }).strict();
+const courseIdSchema = z.object({ course_id: z.string().min(1).max(36) }).strict();
+const staffCourseSchema = courseIdSchema.extend({ organization_id: z.number().int().positive() }).strict();
 
 async function writeAudit(userId, entry) {
   await logActivity({
@@ -90,6 +109,13 @@ function requirePortalUser(req, res, next) {
 async function requireReady(_req, res, next) {
   try {
     if (!(await homeOrg.homeOrgReady())) return res.status(404).json({ error: 'Not found' });
+    next();
+  } catch (err) { next(err); }
+}
+
+async function requireRound9(_req, res, next) {
+  try {
+    if (!(await round9Ready())) return res.status(404).json({ error: 'Not found' });
     next();
   } catch (err) { next(err); }
 }
@@ -241,6 +267,15 @@ portalRouter.post('/org/posts', requireAuth, requirePortalUser, requireReady, re
       userId: req.user.id,
       moderationStatus: held ? 'pending' : null,
     });
+    if (held) {
+      await notifications.onQueueItem({
+        organizationId: req.orgAccess.organizationId,
+        title: 'A post is waiting in your queue',
+        excludeUserId: req.user.id,
+        entityType: 'org_post',
+        entityId: row.id,
+      });
+    }
     res.status(201).json({ post: feed.shapeManagedPost(row) });
   } catch (err) { next(err); }
 });
@@ -394,6 +429,14 @@ portalRouter.put('/org/moderation', requireAuth, requirePortalUser, requireReady
 
 portalRouter.get('/org/queue', requireAuth, requirePortalUser, requireReady, requireOrg, requireOrgAdmin, async (req, res, next) => {
   try {
+    if (req.query.section === 'reports') {
+      res.json(await reports.listReports({
+        organizationId: req.orgAccess.organizationId,
+        staffAll: false,
+        query: req.query,
+      }));
+      return;
+    }
     res.json(await interactions.listQueue({
       organizationId: req.orgAccess.organizationId,
       staffAll: false,
@@ -411,7 +454,7 @@ portalRouter.get('/org/prayer-requests', requireAuth, requirePortalUser, require
 async function reviewOrgQueue(req, res, next, decision) {
   try {
     const kind = queueKind.parse(req.params.kind);
-    const body = decision === 'reject' ? rejectSchema.parse(req.body || {}) : {};
+    const body = rejectSchema.parse(req.body || {});
     const result = await interactions.reviewItem({
       organizationId: req.orgAccess.organizationId,
       staff: false,
@@ -521,6 +564,10 @@ staffRouter.post('/prayer-requests/:id/hide', requireAuth, requirePermission('pa
 
 staffRouter.get('/queue', requireAuth, requirePermission('partners.read'), requireReady, async (req, res, next) => {
   try {
+    if (req.query.section === 'reports') {
+      res.json(await reports.listReports({ staffAll: true, query: req.query }));
+      return;
+    }
     res.json(await interactions.listQueue({ staffAll: true, query: req.query }));
   } catch (err) { next(err); }
 });
@@ -528,7 +575,7 @@ staffRouter.get('/queue', requireAuth, requirePermission('partners.read'), requi
 async function reviewStaffQueue(req, res, next, decision) {
   try {
     const kind = queueKind.parse(req.params.kind);
-    const body = decision === 'reject' ? rejectSchema.parse(req.body || {}) : {};
+    const body = rejectSchema.parse(req.body || {});
     const result = await interactions.reviewItem({
       staff: true,
       kind,
@@ -590,6 +637,200 @@ staffRouter.post('/posts/:id/hide', requireAuth, requirePermission('partners.wri
       required: true,
     });
     res.json({ post: feed.shapeManagedPost(post) });
+  } catch (err) { next(err); }
+});
+
+async function orgAdminOrgId(req) {
+  const org = await loadAccess(req.user.id);
+  if (org.ok && org.role === 'admin') return org.organizationId;
+  return null;
+}
+
+portalRouter.post('/reports', requireAuth, requirePortalUser, requireReady, requireRound9, async (req, res, next) => {
+  try {
+    const body = reportSchema.parse(req.body || {});
+    const result = await reports.createReport({
+      userId: req.user.id,
+      itemType: body.item_type,
+      itemId: body.item_id,
+      reason: body.reason,
+      note: body.note,
+      orgAdminOrgId: await orgAdminOrgId(req),
+    });
+    await writeAudit(req.user.id, result.log);
+    res.status(201).json(result.report);
+  } catch (err) { next(err); }
+});
+
+async function orgReportAction(req, res, next, action) {
+  try {
+    const result = action === 'hide'
+      ? await reports.hideFromReport({
+        id: req.params.id,
+        staff: false,
+        organizationId: req.orgAccess.organizationId,
+        userId: req.user.id,
+      })
+      : await reports.dismissReport({
+        id: req.params.id,
+        staff: false,
+        organizationId: req.orgAccess.organizationId,
+        userId: req.user.id,
+      });
+    const logs = result.logs || [result.log];
+    for (const entry of logs) await writeAudit(req.user.id, entry);
+    res.json({ ok: true });
+  } catch (err) { next(err); }
+}
+
+portalRouter.post('/org/queue/report/:id/dismiss', requireAuth, requirePortalUser, requireReady, requireRound9, requireOrg, requireOrgAdmin, (req, res, next) => {
+  orgReportAction(req, res, next, 'dismiss');
+});
+portalRouter.post('/org/queue/report/:id/hide', requireAuth, requirePortalUser, requireReady, requireRound9, requireOrg, requireOrgAdmin, (req, res, next) => {
+  orgReportAction(req, res, next, 'hide');
+});
+
+portalRouter.get('/notifications', requireAuth, requirePortalUser, requireReady, async (req, res, next) => {
+  try {
+    res.json(await notifications.listForUser(req.user.id, req.query));
+  } catch (err) { next(err); }
+});
+portalRouter.post('/notifications/read-all', requireAuth, requirePortalUser, requireReady, requireRound9, async (req, res, next) => {
+  try {
+    res.json(await notifications.markAllRead(req.user.id));
+  } catch (err) { next(err); }
+});
+portalRouter.post('/notifications/:id/read', requireAuth, requirePortalUser, requireReady, requireRound9, async (req, res, next) => {
+  try {
+    res.json(await notifications.markRead(req.user.id, req.params.id));
+  } catch (err) { next(err); }
+});
+
+portalRouter.post('/org/posts/:id/library', requireAuth, requirePortalUser, requireReady, requireRound9, requireOrg, requireOrgAdmin, async (req, res, next) => {
+  try {
+    const result = await library.submit({
+      organizationId: req.orgAccess.organizationId,
+      postId: req.params.id,
+      userId: req.user.id,
+    });
+    await writeAudit(req.user.id, result.log);
+    res.status(201).json({ submission: result.submission });
+  } catch (err) { next(err); }
+});
+
+portalRouter.get('/org/lms-access', requireAuth, requirePortalUser, requireReady, requireRound9, requireOrg, requireOrgAdmin, async (req, res, next) => {
+  try {
+    res.json(await lmsAccess.listForOrg(req.orgAccess.organizationId));
+  } catch (err) { next(err); }
+});
+portalRouter.post('/org/lms-access', requireAuth, requirePortalUser, requireReady, requireRound9, requireOrg, requireOrgAdmin, async (req, res, next) => {
+  try {
+    const body = courseIdSchema.parse(req.body || {});
+    const result = await lmsAccess.grant({
+      organizationId: req.orgAccess.organizationId,
+      courseId: body.course_id,
+      userId: req.user.id,
+    });
+    await writeAudit(req.user.id, result.log);
+    res.status(201).json({ ok: true, course_id: result.course_id });
+  } catch (err) { next(err); }
+});
+portalRouter.delete('/org/lms-access', requireAuth, requirePortalUser, requireReady, requireRound9, requireOrg, requireOrgAdmin, async (req, res, next) => {
+  try {
+    const body = courseIdSchema.parse(req.body || {});
+    const result = await lmsAccess.revoke({
+      organizationId: req.orgAccess.organizationId,
+      courseId: body.course_id,
+    });
+    await writeAudit(req.user.id, result.log);
+    res.json({ ok: true });
+  } catch (err) { next(err); }
+});
+
+async function staffReportAction(req, res, next, action) {
+  try {
+    const result = action === 'hide'
+      ? await reports.hideFromReport({ id: req.params.id, staff: true, userId: req.user.id })
+      : await reports.dismissReport({ id: req.params.id, staff: true, userId: req.user.id });
+    const logs = result.logs || [result.log];
+    for (const entry of logs) await writeAudit(req.user.id, entry);
+    res.json({ ok: true });
+  } catch (err) { next(err); }
+}
+
+staffRouter.post('/queue/report/:id/dismiss', requireAuth, requirePermission('partners.write'), requireReady, requireRound9, (req, res, next) => {
+  staffReportAction(req, res, next, 'dismiss');
+});
+staffRouter.post('/queue/report/:id/hide', requireAuth, requirePermission('partners.write'), requireReady, requireRound9, (req, res, next) => {
+  staffReportAction(req, res, next, 'hide');
+});
+
+staffRouter.get('/notifications', requireAuth, requirePermission('partners.read'), requireReady, async (req, res, next) => {
+  try {
+    res.json(await notifications.listForUser(req.user.id, req.query));
+  } catch (err) { next(err); }
+});
+staffRouter.post('/notifications/read-all', requireAuth, requirePermission('partners.read'), requireReady, requireRound9, async (req, res, next) => {
+  try {
+    res.json(await notifications.markAllRead(req.user.id));
+  } catch (err) { next(err); }
+});
+staffRouter.post('/notifications/:id/read', requireAuth, requirePermission('partners.read'), requireReady, requireRound9, async (req, res, next) => {
+  try {
+    res.json(await notifications.markRead(req.user.id, req.params.id));
+  } catch (err) { next(err); }
+});
+
+staffRouter.get('/library', requireAuth, requirePermission('partners.read'), requireReady, requireRound9, async (req, res, next) => {
+  try {
+    res.json(await library.listStaff(req.query));
+  } catch (err) { next(err); }
+});
+staffRouter.post('/library/:id/approve', requireAuth, requirePermission('partners.write'), requireReady, requireRound9, async (req, res, next) => {
+  try {
+    const body = libraryApproveSchema.parse(req.body || {});
+    const result = await library.approve({ id: req.params.id, userId: req.user.id, edits: body });
+    await writeAudit(req.user.id, result.log);
+    res.json({ submission: result.submission });
+  } catch (err) { next(err); }
+});
+staffRouter.post('/library/:id/reject', requireAuth, requirePermission('partners.write'), requireReady, requireRound9, async (req, res, next) => {
+  try {
+    const body = libraryRejectSchema.parse(req.body || {});
+    const result = await library.reject({ id: req.params.id, userId: req.user.id, note: body.note });
+    await writeAudit(req.user.id, result.log);
+    res.json({ submission: result.submission });
+  } catch (err) { next(err); }
+});
+
+staffRouter.get('/lms-access', requireAuth, requirePermission('partners.read'), requireReady, requireRound9, async (req, res, next) => {
+  try {
+    const organizationId = Number(req.query.organization_id);
+    if (!organizationId) return res.status(400).json({ error: 'organization_id is required' });
+    res.json(await lmsAccess.listForOrg(organizationId));
+  } catch (err) { next(err); }
+});
+staffRouter.post('/lms-access', requireAuth, requirePermission('partners.write'), requireReady, requireRound9, async (req, res, next) => {
+  try {
+    const body = staffCourseSchema.parse(req.body || {});
+    const result = await lmsAccess.grant({
+      organizationId: body.organization_id,
+      courseId: body.course_id,
+      userId: req.user.id,
+    });
+    await writeAudit(req.user.id, result.log);
+    res.status(201).json({ ok: true, course_id: result.course_id });
+  } catch (err) { next(err); }
+});
+staffRouter.delete('/lms-access', requireAuth, requirePermission('partners.write'), requireReady, requireRound9, async (req, res, next) => {
+  try {
+    const body = staffCourseSchema.parse(req.body || {});
+    const result = await lmsAccess.revoke({
+      organizationId: body.organization_id,
+      courseId: body.course_id,
+    });
+    await writeAudit(req.user.id, result.log);
+    res.json({ ok: true });
   } catch (err) { next(err); }
 });
 

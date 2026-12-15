@@ -196,7 +196,7 @@ Flag off: these controls are not rendered.
 - Customer portal, **Organization**: members, posts, queue (org admins), reporting, and settings (card, moderation, copy-only sign-up links, org roles). It appears only for a portal user linked to a Kingdom Partner. A viewer can look and can submit a post. An org admin can edit the logo and description, change roles, set moderation, and approve the queue. The public directory updates as soon as they save. A missing logo shows `/assets/sponsors/placeholder.svg`.
 - View-as banner on the portal: **Viewing as &lt;name&gt; - Exit**. The session lasts 15 minutes, cannot save or pay, and payment responses are masked to the last 4. Start and stop are activity rows `portal_view_as_start` and `portal_view_as_stop`.
 
-Client version is `2.9.5`.
+Client version is `2.9.6`.
 
 ## Tests
 
@@ -206,6 +206,7 @@ node tests/home-org.test.js          # always, no database
 node tests/org-feed.test.js          # follow, feed, hide, flag off, ended sponsors
 node tests/org-feed-phase-b.test.js  # amens, comments, prayers, moderation
 node tests/org-feed-phase-c.test.js  # progress, badges, RSVPs, org isolation
+node tests/org-feed-phase-d.test.js  # reports, notifications, library, LMS check, view-as
 node tests/org-portal.test.js        # portal picker builder, reports, card edit, view-as
 node tests/invoices.test.js          # existing invoice tests
 node scripts/check-sql-safety.js
@@ -356,7 +357,7 @@ Images on a post: JPEG, PNG, WEBP, GIF, 8 MB, magic bytes, stored like other med
 
 Sponsor card logos on `/sponsors` and on the portal card preview use a padded box with the whole image contained and centered.
 
-Client version is `2.9.5`.
+Client version is `2.9.6`.
 
 ```bash
 cd server
@@ -400,7 +401,7 @@ Amen and published-comment counts for a feed page are two grouped queries, not o
 
 ## Phase C — class progress, badges, and event RSVPs
 
-Client version is `2.9.5`. Migration `006_org_feed_learning` (runner name, idempotent, no drops). `db/schema.sql` includes the new columns, `event` on `post_type`, the three tables, and the migration name.
+Client version is `2.9.6`. Migration `006_org_feed_learning` (runner name, idempotent, no drops). `db/schema.sql` includes the new columns, `event` on `post_type`, the three tables, and the migration name.
 
 `org_posts` gains nullable `event_starts_at`, `event_ends_at`, and `event_location`, plus `members_only` (default 0). `post_type` adds `event`. New tables: `org_post_progress` (unique user + post, index post + status), `org_learning_badges` (unique user + badge key), `org_post_rsvps` (unique post + user, index post + response). Routes stay behind `feature.home_org` and return 404 when it is off.
 
@@ -423,7 +424,41 @@ Event start and end are typed as Central Time (a zone-less datetime) and stored 
 - Portal **Organization** → **Posts**: event fields, the Home Org members only checkbox on a class, started/completed or RSVP counts, and **Attendees**. **Reporting** → **Learning** for class counts and the member progress list.
 - Admin **Posts**: an Activity column, **Attendees** on an event, and a **Learning** tab. The Kingdom Connections composer does not offer members only.
 
-Still not built: the Report button, in-dashboard notifications, the Submit-to-KC library queue, and an LMS course limited to one org.
+## Round 9 — reports, notifications, Submit-to-KC, LMS org-only check
+
+Client version is `2.9.6`. Migration `007_org_feed_moderation` (runner name, idempotent, no drops). `db/schema.sql` adds nullable `org_posts.credit_organization_id`, `content_reports`, `dashboard_notifications`, `org_library_submissions`, `lms_org_course_access`, the activity entity types `content_report` and `library_submission`, and the migration name. Indexes: reports `(item_type, item_id, status)` and `(organization_id, status, created_at)`; notifications `(user_id, read_at, id)`; library `(status, created_at)` and `(organization_id, created_at)`. New routes 404 until `feature.home_org` is on and those tables exist. Notification writes inside older actions are skipped when the tables are missing, so those actions still succeed. No email, SMS, or push. View-as can GET and cannot POST a report, a read mark, or a library submission.
+
+| Method | Path | Who |
+| --- | --- | --- |
+| POST | `/api/portal/reports` `{ item_type, item_id, reason, note }` | member who can see the post, comment, or shared prayer. `other` needs a note. 409 if that user already has an open report |
+| GET | `/api/portal/org/queue?section=reports` | org admin. Open reports on that org’s items |
+| POST | `/api/portal/org/queue/report/:id/dismiss` and `/hide` | org admin. Hide unpublishes their post or rejects their comment or prayer. It does not set `kc_hidden` |
+| GET | `/api/portal/notifications?limit=&cursor=` | that user. Newest first. 404 before migration 007, which hides the bell |
+| POST | `/api/portal/notifications/:id/read` and `/notifications/read-all` | that user. View-as is 403 |
+| POST | `/api/portal/org/posts/:id/library` | org admin, own published post. Always pending. 409 if one is already waiting. 400 if it was already approved |
+| GET, POST, DELETE | `/api/portal/org/lms-access` | org admin. Body `{ course_id }` |
+| GET | `/api/partners/queue?section=reports` | `partners.read`. Org reports and Kingdom Connections reports |
+| POST | `/api/partners/queue/report/:id/dismiss` and `/hide` | `partners.write`. Hide uses the existing KC hide and closes every open report on the item |
+| GET, POST | `/api/partners/notifications`, `/notifications/read-all`, `/notifications/:id/read` | `partners.read` |
+| GET | `/api/partners/library?status=` | `partners.read`. Default `pending` |
+| POST | `/api/partners/library/:id/approve` `{ title?, body?, link_url? }` | `partners.write`. One step edits the global copy, then approves |
+| POST | `/api/partners/library/:id/reject` `{ note }` | `partners.write`. Note required |
+| GET, POST, DELETE | `/api/partners/lms-access` | `partners.read` / `partners.write`. Body or query includes `organization_id` |
+
+There is no `GET /api/partners/reports` (that name stays the sponsor report) and no `POST /api/portal/org/reports`.
+
+Notification clicks: member decisions and comments go to `/portal/dashboard`; badges to `/portal/learning`; an org queue item to `/portal/organization?tab=queue`; an org report to `?tab=queue&section=reports`; an RSVP on an org event to `/portal/organization?tab=posts`; an RSVP on a Kingdom Connections event to `/admin/fundraising/feed`; a staff report to `/admin/fundraising/feed?tab=queue&section=reports`; a library submission to `?tab=library`; a library decision to `/portal/organization?tab=posts`.
+
+An approved library item is a new global post. The source name stays Kingdom Connections. `source.credit` is `From <Org name>`. The org’s post is unchanged. Credit is not a payment.
+
+### Where to click (flag on, after migration 007)
+
+- Portal header: the bell (unread count, newest first, Central time, mark one, mark all).
+- Member dashboard feed: **Report** on a post, a comment, and a shared prayer request.
+- Portal **Organization** → **Posts**: **Submit to Kingdom Connections**, then pending / approved / rejected and the note. → **Queue**: **Waiting** and **Reports** (dismiss or hide). → **Settings**: org-only LMS courses, for an org admin.
+- Admin **Posts**: **Queue** → **Reports**, **Library** (edit, approve, reject), and on **Learning** the org-only course card. A credited post shows Kingdom Connections and “From &lt;Org&gt;”. The admin header bell shows for `partners.read`.
+
+The LMS org-only check is host-side. `server/vendor/kcc-lms` is unchanged. What is still not built is one cohort per Home Org, seat sync, and org authoring. See `docs/LEARNING-REPORT.md`.
 
 ## Not changed in these phases
 

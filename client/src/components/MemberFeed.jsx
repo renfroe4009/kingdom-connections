@@ -6,6 +6,7 @@ import { formatCentralTime } from '../utils/date.js';
 import { toast } from './Toast.jsx';
 import { sponsorImageSrc } from './SponsorCard.jsx';
 import { POST_TYPE_OPTIONS, postTypeLabel, postTypePlural, PostLink } from './PostComposer.jsx';
+import ReportButton from './ReportButton.jsx';
 
 const FILTERS = [
   { value: '', label: 'All' },
@@ -92,9 +93,12 @@ function CommentThread({ postId, readOnly, onCount }) {
             </div>
             <div style={{ whiteSpace: 'pre-wrap' }}>{row.body}</div>
             {label && <div className="small text-muted">{label}{row.review_note ? ` · ${row.review_note}` : ''}</div>}
-            {row.mine && !readOnly && (
-              <button type="button" className="btn btn-sm btn-link px-0" onClick={() => remove(row)}>Delete</button>
-            )}
+            <div className="d-flex gap-3">
+              {row.mine && !readOnly && (
+                <button type="button" className="btn btn-sm btn-link px-0" onClick={() => remove(row)}>Delete</button>
+              )}
+              <ReportButton itemType="comment" itemId={row.id} readOnly={readOnly} />
+            </div>
           </div>
         );
       })}
@@ -315,7 +319,10 @@ export default function MemberFeed({ readOnly = false }) {
           return (
             <article key={key} className="border rounded p-3 mb-3">
               <div className="d-flex justify-content-between gap-2 mb-1">
-                <span className="small fw-semibold">{item.source?.name || 'Organization'}</span>
+                <span className="small fw-semibold">
+                  {item.source?.name || 'Organization'}
+                  {item.source?.credit && <span className="fw-normal text-muted"> · {item.source.credit}</span>}
+                </span>
                 <span className="badge bg-light text-dark">{postTypeLabel(item.type)}</span>
               </div>
               <h4 className="h5 mb-1">{item.title}</h4>
@@ -393,8 +400,10 @@ export default function MemberFeed({ readOnly = false }) {
                   >
                     Comments ({item.comment_count || 0})
                   </button>
+                  <ReportButton itemType="post" itemId={item.id} readOnly={readOnly} />
                 </div>
               )}
+              {prayer && <ReportButton itemType="prayer_request" itemId={item.id} readOnly={readOnly} />}
               {!prayer && openId === key && (
                 <CommentThread postId={item.id} readOnly={readOnly} onCount={(delta) => bumpComments(item.id, delta)} />
               )}

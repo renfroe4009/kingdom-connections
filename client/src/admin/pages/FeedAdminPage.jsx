@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import api from '../../api/client.js';
 import PageHeader from '../../components/PageHeader.jsx';
 import { parseApiError } from '../../utils/apiError.js';
@@ -9,6 +10,8 @@ import { useAuth } from '../../auth/AuthContext.jsx';
 import PostComposer, { POST_TYPE_OPTIONS, postTypeLabel, PostLink } from '../../components/PostComposer.jsx';
 import ModerationQueue from '../../components/ModerationQueue.jsx';
 import EventAttendees from '../../components/EventAttendees.jsx';
+import LibraryQueue from '../../components/LibraryQueue.jsx';
+import LmsOrgAccessCard from '../../components/LmsOrgAccessCard.jsx';
 
 const TABS = [
   ['posts', 'Posts'],
@@ -16,6 +19,7 @@ const TABS = [
   ['comments', 'Comments'],
   ['prayers', 'Prayer requests'],
   ['queue', 'Queue'],
+  ['library', 'Library'],
 ];
 
 function Pager({ page, pages, total, label, onPage }) {
@@ -71,6 +75,16 @@ function activityText(row) {
     return `Yes ${counts.yes || 0} · Maybe ${counts.maybe || 0} · No ${counts.no || 0}`;
   }
   return '—';
+}
+
+function StaffOrgCourses({ canWrite }) {
+  const [orgs, setOrgs] = useState([]);
+  useEffect(() => {
+    api.get('/partners/options')
+      .then(({ data }) => setOrgs(data.rows || []))
+      .catch(() => setOrgs([]));
+  }, []);
+  return <LmsOrgAccessCard path="/partners/lms-access" orgs={orgs} readOnly={!canWrite} />;
 }
 
 function StaffLearning() {
@@ -258,8 +272,16 @@ function StaffPrayers({ canWrite }) {
 export default function FeedAdminPage() {
   const { can } = useAuth();
   const canWrite = can('partners.write');
+  const [params, setParams] = useSearchParams();
+  const tab = params.get('tab') || 'posts';
+  const section = params.get('section') || 'waiting';
+  function setTab(next) {
+    const nextParams = new URLSearchParams(params);
+    nextParams.set('tab', next);
+    if (next !== 'queue') nextParams.delete('section');
+    setParams(nextParams, { replace: true });
+  }
   const [enabled, setEnabled] = useState(null);
-  const [tab, setTab] = useState('posts');
   const [type, setType] = useState('');
   const [scope, setScope] = useState('');
   const [page, setPage] = useState(1);
@@ -395,7 +417,10 @@ export default function FeedAdminPage() {
                           <div className="fw-semibold">{row.title}</div>
                           <PostLink url={row.link_url} />
                         </td>
-                        <td>{row.source?.name || '—'}</td>
+                        <td>
+                          {row.source?.name || '—'}
+                          {row.source?.credit && <div className="small text-muted">{row.source.credit}</div>}
+                        </td>
                         <td>{postTypeLabel(row.type)}</td>
                         <td className="small text-muted">{formatCentralTime(row.published_at)}</td>
                         <td>
@@ -441,10 +466,16 @@ export default function FeedAdminPage() {
           </div>
         </div>
       )}
-      {tab === 'learning' && <StaffLearning />}
+      {tab === 'learning' && (
+        <>
+          <StaffOrgCourses canWrite={canWrite} />
+          <StaffLearning />
+        </>
+      )}
       {tab === 'comments' && <StaffComments canWrite={canWrite} />}
       {tab === 'prayers' && <StaffPrayers canWrite={canWrite} />}
-      {tab === 'queue' && <ModerationQueue queuePath="/partners/queue" readOnly={!canWrite} />}
+      {tab === 'queue' && <ModerationQueue queuePath="/partners/queue" readOnly={!canWrite} initialSection={section} />}
+      {tab === 'library' && <LibraryQueue readOnly={!canWrite} />}
     </div>
   );
 }

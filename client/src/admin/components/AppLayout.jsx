@@ -12,6 +12,7 @@ import { IntegrationsProvider } from '../context/IntegrationsContext.jsx';
 import { ModuleConfigProvider, useModuleConfig } from '../context/ModuleConfigContext.jsx';
 import { SECTIONS, adminItems, visibleNavItems } from '../navConfig.js';
 import { fetchHomeOrgEnabled } from '../../utils/homeOrgFlag.js';
+import NotificationBell from '../../components/NotificationBell.jsx';
 
 // `children` turns an item into a collapsible group with sub-links beneath it.
 // Permissions on children are evaluated independently from the parent.
@@ -421,6 +422,11 @@ function AppLayoutInner() {
                       ></iconify-icon>
                     </button>
                   </li>
+                  {can('partners.read') && (
+                    <li className="nav-item">
+                      <NotificationBell apiBase="/partners/notifications" />
+                    </li>
+                  )}
                   <li className="nav-item" style={{ position: 'relative' }} ref={dropdownRef}>
                       <button
                         type="button"

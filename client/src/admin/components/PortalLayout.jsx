@@ -11,6 +11,7 @@ import LearningDrawer from './LearningDrawer.jsx';
 import { useConfirm } from '../../hooks/useConfirm.jsx';
 import { useAdminTheme } from '../../hooks/useAdminTheme.js';
 import { ModuleConfigProvider, useModuleConfig } from '../context/ModuleConfigContext.jsx';
+import NotificationBell from '../../components/NotificationBell.jsx';
 
 // Adding a future module (e.g. Membership, Golf) is just another entry here
 // plus a route in App.jsx and a scoped endpoint in portal.js following the
@@ -79,6 +80,7 @@ function PortalLayoutInner() {
             <span className="badge bg-light text-muted border">Customer Portal</span>
           </div>
           <div className="d-flex align-items-center gap-2 gap-sm-3 portal-header-actions">
+            <NotificationBell apiBase="/portal/notifications" readOnly={viewAs} />
             <div className="text-end d-none d-sm-block">
               <div className="fw-semibold">{user?.first_name} {user?.last_name}</div>
               <small className="text-muted">{user?.email}</small>

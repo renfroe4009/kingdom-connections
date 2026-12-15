@@ -1118,6 +1118,8 @@ async function completeLmsACH({ cfg, d, achFields }) {
   const donor = d.donor || {};
   if (!donor.email) return { ok: false, error: 'Donor email is required' };
   const contactId = await upsertContactFromDonor(donor, 'lms_course_signup');
+  const lmsAccess = require('../services/lmsOrgAccess');
+  await lmsAccess.assertEnrollment({ contactId, courseId: course.id });
   const donorFullName = `${donor.first_name || ''} ${donor.last_name || ''}`.trim();
   const { vaultProfileId, vaultId, achProfileId } = await vaultACHAccount(cfg, {
     contactId, organizationId: null, customerName: donorFullName || 'Learner',

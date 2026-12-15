@@ -415,6 +415,18 @@ async function addComment({ userId, postId, body }) {
     }
   );
   const row = await loadCommentById(result.insertId);
+  const notifications = require('./orgNotifications');
+  if (status === 'published') {
+    await notifications.onPublishedComment({ post, commenterUserId: userId, commentId: result.insertId });
+  } else if (status === 'pending' && orgId) {
+    await notifications.onQueueItem({
+      organizationId: orgId,
+      title: 'A comment is waiting in your queue',
+      excludeUserId: userId,
+      entityType: 'org_comment',
+      entityId: result.insertId,
+    });
+  }
   return shapeComment(row || {
     id: result.insertId, user_id: userId, author_name: name, body: text, status, created_at: new Date().toISOString(),
   }, userId);
@@ -482,6 +494,16 @@ async function addPrayer({ userId, body, visibility }) {
       status,
     }
   );
+  if (status === 'pending' && audience === 'org_feed') {
+    const notifications = require('./orgNotifications');
+    await notifications.onQueueItem({
+      organizationId: actor.homeOrgId,
+      title: 'A prayer request is waiting in your queue',
+      excludeUserId: userId,
+      entityType: 'prayer_request',
+      entityId: result.insertId,
+    });
+  }
   return shapePrayer({
     id: result.insertId,
     body: text,
@@ -605,13 +627,16 @@ async function listQueue({ organizationId, staffAll, query }) {
 async function queueCount(organizationId) {
   const built = buildQueueSql({ staffAll: false });
   const [[row]] = await db.query(built.countSql, { orgId: Number(organizationId) });
-  return Number(row?.n || 0);
+  const reports = require('./orgReports');
+  const extra = await reports.openCount(organizationId);
+  return Number(row?.n || 0) + Number(extra || 0);
 }
 
 async function loadQueueComment(id) {
   const [[row]] = await db.query(
-    `SELECT /* queue-comment */ c.id, c.post_id, c.organization_id, c.author_name, c.body, c.status,
+    `SELECT /* queue-comment */ c.id, c.post_id, c.organization_id, c.user_id, c.author_name, c.body, c.status,
             c.kc_hidden, c.created_at, c.review_note, p.title AS post_title, p.scope AS post_scope,
+            p.created_by AS post_created_by,
             COALESCE(o.name, 'Kingdom Connections') AS organization_name
        FROM org_post_comments c
        JOIN org_posts p ON p.id = c.post_id
@@ -624,7 +649,7 @@ async function loadQueueComment(id) {
 
 async function loadQueuePrayer(id) {
   const [[row]] = await db.query(
-    `SELECT /* queue-prayer */ pr.id, pr.organization_id, pr.author_name, pr.body, pr.visibility, pr.status,
+    `SELECT /* queue-prayer */ pr.id, pr.organization_id, pr.user_id, pr.author_name, pr.body, pr.visibility, pr.status,
             pr.kc_hidden, pr.created_at, pr.review_note, o.name AS organization_name
        FROM prayer_requests pr
        LEFT JOIN organizations o ON o.id = pr.organization_id
@@ -636,7 +661,7 @@ async function loadQueuePrayer(id) {
 
 async function loadQueuePost(id) {
   const [[row]] = await db.query(
-    `SELECT /* queue-post */ p.id, p.organization_id, p.scope, p.title, p.body, p.org_status,
+    `SELECT /* queue-post */ p.id, p.organization_id, p.scope, p.created_by, p.title, p.body, p.org_status,
             p.moderation_status, p.kc_hidden, p.created_at, p.moderation_note,
             o.name AS organization_name,
             COALESCE(NULLIF(TRIM(CONCAT(COALESCE(cu.first_name, ''), ' ', COALESCE(cu.last_name, ''))), ''),
@@ -683,6 +708,11 @@ async function reviewItem({ organizationId, staff, kind, id, decision, note, use
   throw httpError(400, 'Unknown queue item.');
 }
 
+async function notifyDecision({ userId, kind, approved, note, entityType, entityId }) {
+  const notifications = require('./orgNotifications');
+  await notifications.onReviewed({ userId, kind, approved, note, entityType, entityId });
+}
+
 async function reviewComment({ organizationId, staff, id, decision, noteText, userId }) {
   const row = await loadQueueComment(id);
   assertQueueOrg(row, { staff, organizationId });
@@ -695,6 +725,23 @@ async function reviewComment({ organizationId, staff, id, decision, noteText, us
     { status, note: noteText, userId, id: Number(id) }
   );
   const next = await loadQueueComment(id);
+  const approved = decision === 'approve';
+  await notifyDecision({
+    userId: row.user_id,
+    kind: 'comment',
+    approved,
+    note: noteText,
+    entityType: 'org_comment',
+    entityId: Number(id),
+  });
+  if (approved) {
+    const notifications = require('./orgNotifications');
+    await notifications.onPublishedComment({
+      post: { id: row.post_id, scope: row.post_scope, created_by: row.post_created_by, title: row.post_title },
+      commenterUserId: row.user_id,
+      commentId: Number(id),
+    });
+  }
   return {
     item: shapeQueueItem({
       kind: 'comment',
@@ -732,6 +779,14 @@ async function reviewPrayer({ organizationId, staff, id, decision, noteText, use
     { status, note: noteText, userId, id: Number(id) }
   );
   const next = await loadQueuePrayer(id);
+  await notifyDecision({
+    userId: row.user_id,
+    kind: 'prayer_request',
+    approved: decision === 'approve',
+    note: noteText,
+    entityType: 'prayer_request',
+    entityId: Number(id),
+  });
   return {
     item: shapeQueueItem({
       kind: 'prayer_request',
@@ -781,6 +836,14 @@ async function reviewPost({ organizationId, staff, id, decision, noteText, userI
     }
   );
   const next = await loadQueuePost(id);
+  await notifyDecision({
+    userId: row.created_by,
+    kind: 'post',
+    approved: approve,
+    note: noteText,
+    entityType: 'org_post',
+    entityId: Number(id),
+  });
   return {
     item: shapeQueueItem({
       kind: 'post',
@@ -919,6 +982,7 @@ module.exports = {
   getKcCommentMode,
   saveKcCommentMode,
   authorName,
+  assertVisiblePost,
   attachFeedCounts,
   listFeedPrayers,
   setAmen,

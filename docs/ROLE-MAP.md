@@ -2,7 +2,7 @@
 
 There is one customer portal (`/portal`). Kingdom Partner tools are an extra **Organization** section on that portal. They are not a second login. Staff keep the admin app (`/admin`). `feature.home_org` off hides the new screens and returns 404 from the new write and report endpoints.
 
-Phase A (member feed and follow), Phase B (amens, comments, prayer requests, moderation), and Phase C (class progress, badges, and event RSVPs) are built. The Report button, in-dashboard notifications, and the Submit-to-KC queue are not. Do not rewrite the vendored LMS to be per-org. See `docs/LEARNING-REPORT.md`.
+Phase A (member feed and follow), Phase B (amens, comments, prayer requests, moderation), Phase C (class progress, badges, and event RSVPs), and Round 9 (reports, in-dashboard notifications, Submit-to-KC, and a host-side LMS org-only check) are built. Do not rewrite the vendored LMS to be per-org. The full cohort project (one cohort per Home Org, seat sync, org authoring) is not built. See `docs/LEARNING-REPORT.md`.
 
 Two different organization links exist on a contact:
 
@@ -115,11 +115,13 @@ There is no announcements product. `social_posts` is outbound social scheduling.
 
 **Stop here for classes.** Making the vendored module itself org-scoped means an organization column, per-org slug rules, and authoring and catalogue checks inside `server/vendor/kcc-lms`. That is a rewrite of a pinned module. Do not do it.
 
-Org classes can still be added later as host code, if the owner accepts that shape: a side table of course id to organization, a cohort per Home Org whose seats follow `contacts.home_org_id`, and portal routes that check the side table before they call the existing create, edit, and publish functions. Followers do not get those seats. Global slugs stay global. Staff `/api/lms` stays the place that can see every course. That host gate is not a small config change, and it waits on an explicit yes. Prayers, announcements, the feed, and follow do not wait on it.
+The full org-class project is still host code, not a vendor rewrite: a side table of course id to organization, a cohort per Home Org whose seats follow `contacts.home_org_id`, and portal routes that check the side table before they call the existing create, edit, and publish functions. Followers do not get those seats. Global slugs stay global. Staff `/api/lms` stays the place that can see every course. That full project (cohort, seat sync, org authoring) is not built.
+
+Round 9 did add a narrower host check. `lms_org_course_access` marks a published LMS course as org-only for a Home Org. Host routes, in front of the vendor and in front of payment, allow enroll and open only for that org’s Home Org members and for KC staff. Everyone else gets “This course is only for Home Org members of &lt;Org name&gt;.” The public catalogue hides those courses. Flag off, or the table missing, leaves every existing path open. There is still no cohort per Home Org and no org authoring.
 
 ## Owner decisions recorded 14 Dec
 
-Phase A is built (feed, follow, org posts, KC global posts, KC hide). Phases B and C, and the Submit-to-KC queue, are not. These are the rules the phases keep.
+Phase A, Phase B, Phase C, and Round 9 are built. These are the rules the phases keep.
 
 Content, from the 3:48 and 3:50 notes:
 
@@ -144,7 +146,7 @@ Phases named by the owner: (A) feed and follow, (B) interactions, including thos
 
 ## Phased plan
 
-Phase A, Phase B, and Phase C are built. Do not build the report button, in-dashboard notifications, or the Submit-to-KC library queue, and do not build org-scoped LMS classes until the host-gate choice in the Learning section is accepted. A feed card of type `class` is a post with an optional link. It is not an LMS course. Phase C can hide that post from followers (`members_only`). It does not enroll anyone.
+Phase A, Phase B, Phase C, and Round 9 are built. A feed card of type `class` is a post with an optional link. It is not an LMS course. Phase C can hide that post from followers (`members_only`). It does not enroll anyone. Round 9 can mark an LMS course org-only; that check is separate from the class post.
 
 Scale for all of it: hundreds of orgs and tens of thousands of members. Lists are paged on the server, the same way org member lists already are. Feeds use a cursor, the same idea as `GET /api/portal/org/activity` (`id` descending, limit capped), but ordered by `published_at` then `id` so a new post cannot be skipped or repeated. Do not use OFFSET on the feed. Do not write one feed row per member. Do not put Amen clicks in `activities`.
 
@@ -152,10 +154,11 @@ Indexes the new tables need, in addition to the Home Org indexes that already ex
 
 - Follows: unique `(contact_id, organization_id)`, and `(organization_id)` so the follower count does not scan members.
 - Posts: `(organization_id, published_at, id)` and a global-scope key on `(scope, published_at, id)`. The member query is “this home org, these followed org ids, and KC global”, not a join of every member to every post.
-- Comments: `(post_id, status, created_at, id)` and `(organization_id, status, created_at, id)`. Reports are not built.
+- Comments: `(post_id, status, created_at, id)` and `(organization_id, status, created_at, id)`.
+- Reports: `(item_type, item_id, status)` and `(organization_id, status, created_at)`. One open report per user per item is `open_slot` (1 while open, NULL when closed) on `(reporter_user_id, item_type, item_id, open_slot)`.
 - Amens: unique `(post_id, user_id)`.
-- Submissions and the org queue: `(organization_id, status, id)` plus `(status, id)` for the KC-wide queue.
-- Notifications: `(user_id, id)`.
+- Library submissions: `(status, created_at)` and `(organization_id, created_at)`.
+- Notifications: `(user_id, read_at, id)` for the unread count and the newest-first page.
 
 `contacts.organization_id` stays the portal org link. `contacts.home_org_id` stays the sponsor. Follow does not write either column.
 
@@ -263,7 +266,7 @@ Built. Migration `006_org_feed_learning` (additive, idempotent, no drops). A cla
 
 A member who can see a class marks Started or Completed, and can step back or clear. Completing awards each badge once: “First class completed”, “5 classes completed” (five distinct completed class posts), and “Completed a &lt;Org&gt; class” when that post’s scope is the org. A Kingdom Connections class counts toward the first and the five, and does not get an org badge. Badges stay if the member steps back or clears. LMS course percent stays on `/portal/learning` from `GET /api/portal/lms/courses`. The feed does not call `myCourses()`, because that opens a second MySQL pool. See `docs/LEARNING-REPORT.md`.
 
-A class post may be marked Home Org members only (`members_only`, default off). Followers then do not see it. Home Org members still do. That is the only org-only learning check that shipped. The LMS host-gate (one cohort per Home Org) was not built.
+A class post may be marked Home Org members only (`members_only`, default off). Followers then do not see it. Home Org members still do. That flag does not enroll anyone. Round 9 adds a separate LMS check: a course listed in `lms_org_course_access` can be opened or enrolled only by that Home Org’s members and by KC staff. The one-cohort-per-Home-Org project was not built.
 
 Org admins, and viewers because Reporting is already visible to a linked portal user, open Organization → Reporting → Learning. Counts and the paged list (name, class, status, Central time) are Home Org members of that org. Followers are not included. Organization → Posts lists attendees for an event. A Home Org member shows name, email, and phone, as on the member list. A follower who RSVPs shows name only.
 
@@ -283,20 +286,42 @@ Role effects:
 | Member | Progress, badges, and RSVP on items in their feed. My learning on the dashboard and on Learning. |
 | Donor-only | The same on Kingdom Connections posts and on orgs they follow. No org report. Follow does not enroll them in an LMS course. |
 
-Not in this phase: the Report button, in-dashboard notifications, the Submit-to-KC library queue, email or SMS, and the LMS host-gate.
+Email and SMS are not part of this phase. Reports, in-dashboard notifications, Submit-to-KC, and the narrow LMS org-only check shipped in Round 9.
+
+### Round 9 — reports, notifications, Submit-to-KC, LMS org-only check
+
+Built. Client `2.9.6`. Migration `007_org_feed_moderation` (additive, idempotent, no drops, nullable `org_posts.credit_organization_id`, guarded like 001–006). New tables: `content_reports`, `dashboard_notifications`, `org_library_submissions`, `lms_org_course_access`. `activities.entity_type` adds `content_report` and `library_submission`. Routes 404 until `feature.home_org` is on and the tables exist. Older routes keep working before the migration. View-as can read and cannot report, mark a notification read, or submit.
+
+A member or org user can report a post, comment, or shared prayer request they can see. Reasons are spam, inappropriate, or other (other needs a note). One open report per user per item. An org item goes to that org’s Queue → Reports and always to the KC staff queue. A Kingdom Connections item goes to staff only. Dismiss closes that report. Hide on an org’s own item unpublishes the post or rejects the comment or prayer, and does not set `kc_hidden`. KC hide uses the existing hide and is logged. Hiding closes every open report on that item. Moderators see the open count and the reporter. A follower is name only. A Home Org member on an org report includes email and phone. A global report to staff includes name and email, not phone. Logged: `report_created`, `report_dismissed`, `report_actioned`.
+
+Notifications are in the dashboard only. The bell is in the portal header and, for someone with `partners.read`, in the admin header. It hides when the list returns 404. Times are America/Chicago. Mark one, mark all, and a click follows `link_path`. Rows are written in the same request as the action. Nothing deletes them on a schedule.
+
+An org admin can submit one of their own published posts (class, announcement, event, or prayer) to Kingdom Connections. It always waits for KC, even when that org auto-publishes. Staff approve (and may edit title, body, and link in that same step) or reject with a note. Approval inserts a new global post, `organization_id` null, credited with `credit_organization_id`. The feed still says Kingdom Connections and adds “From &lt;Org name&gt;”. That credit is a label. It is not the 10% share and it is not money. The org’s original post stays. The org sees pending, approved, or rejected, plus the note, on Organization → Posts. Logged: `library_submitted`, `library_approved`, `library_rejected`.
+
+LMS: see `docs/LEARNING-REPORT.md`. An org admin (Organization → Settings) or KC staff (Posts → Learning) can mark a course org-only. The vendor package is not edited.
+
+Role effects:
+
+| Role | Effect |
+| --- | --- |
+| KC staff | Reports and the library queue on Posts. Dismiss or KC-hide. Approve, edit, or reject a submission. Mark or clear org-only courses. Bell for `partners.read`. |
+| Org admin | Reports section on their queue. Dismiss or hide their own item. Submit a published post. See submission status. Mark org-only courses for their org. Bell, including queue and report notices. |
+| Org viewer | Can report items they can see. Cannot open the queue, submit to Kingdom Connections, or mark a course. |
+| Member | Report a post, comment, or shared prayer they can see. Bell for decisions, comments on their org posts, RSVPs on their events, and badges. |
+| Donor-only | Same report and bell on Kingdom Connections items and on orgs they follow. No org queue and no library submit. |
 
 ## Open questions
 
 1. Followed orgs on the feed. Decided for Phase A: followed public orgs’ published posts are on the same feed, with a source label. Follow still gives no credit and no data access.
 2. Kingdom Direct and donor-only. Null `home_org_id` means no sponsor posts. This plan still lets that person follow public orgs and see KC global items. Confirm.
-3. Classes. Accept the host-side scope (side table, one cohort per Home Org, portal checks before the existing LMS calls), or leave classes out until a separate LMS project? The vendored module stays as it is either way. Phase C did not build that gate. It added `members_only` on a class post so followers do not see that post. LMS enrollment is unchanged.
+3. Classes. The vendored module stays as it is. Phase C added `members_only` on a class post so followers do not see that post. Round 9 added `lms_org_course_access` and host checks on enroll and open. The rest of the six-step project (one cohort per Home Org, seat sync when Home Org changes, org authoring) is not built.
 4. Org viewers. Decided in Phase B. A viewer-role org user can submit posts. The default is auto-publish. The org can switch that to needs approval. They cannot edit another person’s post, open the queue, or change settings. A designated card editor with no role row is still an org admin. An explicit viewer stays a viewer.
 5. Video. Phase A stores a video or course link on the post. Images are JPEG, PNG, WEBP, or GIF, 8 MB, magic-byte checked, and must already be a `media_files` URL. PDF is not accepted on these posts. Org authors do not get the LMS 1 GB video upload. A later phase can reopen PDF if the owner wants it.
 6. Prayer-request audience. Decided in Phase B. Org only is visible to org admins of the member’s Home Org, not to other members and not to followers. Share to the org feed shows it to Home Org members after moderation. It does not go to followers or the KC library. KC staff can still see and hide it.
 7. Who sees Amens and comments. Decided in Phase B. A member can Amen a post they can see, and can read published comments on that post (display name, text, and time). A followed org moderates comments on its posts and receives the display name and the text only. Email, phone, and contact or user ids are not sent to that org.
 8. RSVP. Decided in Phase C. Post type `event` stores the start and optional end in UTC (entered in Central Time), a location, and an optional link. Members RSVP yes, maybe, or no on `org_post_rsvps`. This is not ticket registration. Orgs and Kingdom Connections can create these events. No email or SMS.
 9. Badges. Decided in Phase C. Completing a class post awards fixed badges in code: first class, five classes, and one per organization. They are not LMS certificates, and there is no badge editor. They stay if the member steps back.
-10. Which actions write an in-dashboard notification. Proposed: comment or Amen on your post, your prayer or viewer post approved or rejected, your library submission approved or rejected, your item hidden by KC, course completed. No email or SMS. Confirm the list.
+10. In-dashboard notifications. Built in Round 9, in the app only (no email, SMS, or push). A pending comment, prayer request, or viewer post approved or rejected (the note is included); a new published comment on an org post you authored; a new RSVP on an event you authored (one unread row per event); a badge earned; a new org queue item, including a report, for that org’s admins; a new library submission and a new report for KC staff; and the library decision back to the submitting org admin. Amen clicks do not notify.
 11. Hide and unpublish. Org unpublish is the org’s switch. KC hide is separate and wins on the member feed. Each actor can reverse their own action. Both are logged. Confirm, including whether a KC edit-before-approve changes the org’s original post (this plan leaves the org post as the org wrote it and edits the global copy only).
 12. “Credited to the org” is the source label (org name and logo) on the KC library item. It is not the 10% share or the $2 credit. Confirm.
 13. A portal user does not follow their own Home Org. They cannot follow an org that is not public. Confirm.

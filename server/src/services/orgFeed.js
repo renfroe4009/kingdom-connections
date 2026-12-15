@@ -334,6 +334,7 @@ function shapeFeedItem(row) {
       logo_url: global ? null : (row.logo_url || null),
     },
   };
+  if (global && row.credit_org_name) item.source.credit = `From ${row.credit_org_name}`;
   if (prayer) {
     item.author_name = row.author_name || 'Member';
     return item;
@@ -435,10 +436,23 @@ function typePredicate() {
   return `(:postType IS NULL OR p.post_type = :postType)`;
 }
 
-function branchSql(where) {
-  return `SELECT /* member-feed */ ${POST_COLUMNS}
+function selectColumns(credit) {
+  if (!credit) return POST_COLUMNS;
+  return POST_COLUMNS.replace(
+    'o.name AS organization_name',
+    'p.credit_organization_id, credit_org.name AS credit_org_name, o.name AS organization_name'
+  );
+}
+
+function creditJoin(credit) {
+  return credit ? 'LEFT JOIN organizations credit_org ON credit_org.id = p.credit_organization_id' : '';
+}
+
+function branchSql(where, credit) {
+  return `SELECT /* member-feed */ ${selectColumns(credit)}
     FROM org_posts p
     LEFT JOIN organizations o ON o.id = p.organization_id
+    ${creditJoin(credit)}
     LEFT JOIN partner_profiles pp ON pp.organization_id = p.organization_id
    WHERE p.org_status = 'published' AND p.kc_hidden = 0 AND p.moderation_status IS NULL
      AND ${typePredicate()}
@@ -446,7 +460,7 @@ function branchSql(where) {
      AND ${where}`;
 }
 
-function buildFeedBranches({ homeOrgId, followOrgIds, type, cursor, limit }) {
+function buildFeedBranches({ homeOrgId, followOrgIds, type, cursor, limit, credit = false }) {
   const size = feedLimit(limit);
   const params = {
     postType: type || null,
@@ -455,12 +469,12 @@ function buildFeedBranches({ homeOrgId, followOrgIds, type, cursor, limit }) {
     cursorIsPost: !cursor || cursor.kind !== 'prayer_request' ? 1 : 0,
   };
   const branches = [{
-    sql: `${branchSql("p.scope = 'global'")} ORDER BY p.published_at DESC, p.id DESC LIMIT ${size + 1}`,
+    sql: `${branchSql("p.scope = 'global'", credit)} ORDER BY p.published_at DESC, p.id DESC LIMIT ${size + 1}`,
     params: { ...params },
   }];
   if (homeOrgId) {
     branches.push({
-      sql: `${branchSql('p.scope = \'org\' AND p.organization_id = :homeOrgId')} ORDER BY p.published_at DESC, p.id DESC LIMIT ${size + 1}`,
+      sql: `${branchSql('p.scope = \'org\' AND p.organization_id = :homeOrgId', credit)} ORDER BY p.published_at DESC, p.id DESC LIMIT ${size + 1}`,
       params: { ...params, homeOrgId: Number(homeOrgId) },
     });
   }
@@ -474,7 +488,7 @@ function buildFeedBranches({ homeOrgId, followOrgIds, type, cursor, limit }) {
       followParams[key] = id;
     });
     branches.push({
-      sql: `${branchSql(`p.scope = 'org' AND p.organization_id IN (${names.join(', ')}) AND pp.is_public = 1 AND pp.status = 'active'`)} ORDER BY p.published_at DESC, p.id DESC LIMIT ${size + 1}`,
+      sql: `${branchSql(`p.scope = 'org' AND p.organization_id IN (${names.join(', ')}) AND pp.is_public = 1 AND pp.status = 'active'`, credit)} ORDER BY p.published_at DESC, p.id DESC LIMIT ${size + 1}`,
       params: followParams,
     });
   }
@@ -520,12 +534,14 @@ async function listMemberFeed({ userId, type, cursor, limit }) {
   const actor = await loadActor(userId);
   const followOrgIds = await loadFollowIds(actor.contactId);
   const audience = audienceForMember({ homeOrgId: actor.homeOrgId, followOrgIds });
+  const { round9Ready } = require('./orgRound9');
   const { branches, limit: size } = buildFeedBranches({
     homeOrgId: audience.homeOrgId,
     followOrgIds: audience.followOrgIds,
     type: kind,
     cursor: decoded,
     limit,
+    credit: await round9Ready(),
   });
   const groups = await Promise.all(branches.map(async (branch) => {
     const [rows] = await db.query(branch.sql, branch.params);
@@ -632,11 +648,19 @@ async function insertPost({ scope, organizationId, input, imageUrl, userId, mode
   return loadPost(result.insertId);
 }
 
+async function postQueryParts() {
+  const { round9Ready } = require('./orgRound9');
+  const credit = await round9Ready();
+  return { columns: selectColumns(credit), join: creditJoin(credit) };
+}
+
 async function loadPost(id) {
+  const parts = await postQueryParts();
   const [[row]] = await db.query(
-    `SELECT ${POST_COLUMNS}
+    `SELECT ${parts.columns}
        FROM org_posts p
        LEFT JOIN organizations o ON o.id = p.organization_id
+       ${parts.join}
        LEFT JOIN partner_profiles pp ON pp.organization_id = p.organization_id
       WHERE p.id = :id`,
     { id }
@@ -655,10 +679,12 @@ async function listOrgPosts(organizationId, query) {
         AND (:postType IS NULL OR post_type = :postType)`,
     params
   );
+  const parts = await postQueryParts();
   const [rows] = await db.query(
-    `SELECT /* org-post-list */ ${POST_COLUMNS}
+    `SELECT /* org-post-list */ ${parts.columns}
        FROM org_posts p
        LEFT JOIN organizations o ON o.id = p.organization_id
+       ${parts.join}
        LEFT JOIN partner_profiles pp ON pp.organization_id = p.organization_id
       WHERE p.organization_id = :orgId AND p.scope = 'org'
         AND (:postType IS NULL OR p.post_type = :postType)
@@ -670,6 +696,8 @@ async function listOrgPosts(organizationId, query) {
   const shaped = own.map(shapeManagedPost);
   const learning = require('./orgLearning');
   await learning.attachManagedCounts(shaped, { homeOrgId: Number(organizationId) });
+  const library = require('./orgLibrary');
+  await library.attachLatest(shaped);
   return {
     rows: shaped,
     page,
@@ -698,6 +726,7 @@ async function updateOrgPost(organizationId, postId, input, imageUrl, imageProvi
   }
   const willBeLive = orgStatus === 'published' && !moderationStatus;
   const republish = willBeLive && !wasLive ? 1 : 0;
+  const becamePending = moderationStatus === 'pending' && existing.moderation_status !== 'pending';
   await db.query(
     `UPDATE /* org-post-update */ org_posts
         SET post_type = :postType,
@@ -730,6 +759,16 @@ async function updateOrgPost(organizationId, postId, input, imageUrl, imageProvi
       orgId: Number(organizationId),
     }
   );
+  if (becamePending) {
+    const notifications = require('./orgNotifications');
+    await notifications.onQueueItem({
+      organizationId,
+      title: 'A post is waiting in your queue',
+      excludeUserId: actor && actor.userId,
+      entityType: 'org_post',
+      entityId: Number(postId),
+    });
+  }
   return loadPost(postId);
 }
 
@@ -757,10 +796,12 @@ async function listStaffPosts(query) {
       WHERE ${whereSql}`,
     params
   );
+  const parts = await postQueryParts();
   const [rows] = await db.query(
-    `SELECT /* staff-posts */ ${POST_COLUMNS}
+    `SELECT /* staff-posts */ ${parts.columns}
        FROM org_posts p
        LEFT JOIN organizations o ON o.id = p.organization_id
+       ${parts.join}
        LEFT JOIN partner_profiles pp ON pp.organization_id = p.organization_id
       WHERE ${whereSql}
       ORDER BY p.published_at DESC, p.id DESC

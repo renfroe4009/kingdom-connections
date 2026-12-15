@@ -117,7 +117,7 @@ async function awardBadges(userId, post) {
     scope: post.scope,
   });
   for (const spec of specs) {
-    await db.query(
+    const [result] = await db.query(
       `INSERT /* badge-insert */ INTO org_learning_badges
          (user_id, badge_key, organization_id, label, earned_at)
        VALUES (:userId, :badgeKey, :organizationId, :label, NOW())
@@ -129,6 +129,10 @@ async function awardBadges(userId, post) {
         label: spec.label,
       }
     );
+    if (Number(result?.affectedRows) === 1) {
+      const notifications = require('./orgNotifications');
+      await notifications.onBadge({ userId, label: spec.label, badgeKey: spec.key });
+    }
   }
   return specs;
 }
@@ -222,6 +226,8 @@ async function setRsvp({ userId, postId, response }) {
        ON DUPLICATE KEY UPDATE response = VALUES(response), updated_at = NOW()`,
       { postId: Number(postId), userId: Number(userId), response }
     );
+    const notifications = require('./orgNotifications');
+    await notifications.onRsvp({ post, actorUserId: userId });
   }
   const map = await rsvpCounts([postId], userId);
   const row = map.get(Number(postId));

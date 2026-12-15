@@ -63,7 +63,7 @@ What that costs: the side table and its migration, a job or write-path that keep
 - The 1 GB video upload and the certificate issuer are staff/host behavior. Giving them to org admins without a size and quota check is a storage and cost risk.
 - Vendor upgrades assume the package schema. A column added inside `server/vendor/kcc-lms` will fight the next pin. The side table will not.
 
-**Answer:** org-scoped classes can reuse the current LMS without rewriting the vendor, by one cohort per Home Org plus a host gate in front of the existing calls. That gate is a real project (side table, seat sync, org authoring routes, catalogue filter). It is not a setting, and it is not Phase A. Until it is accepted and built, an LMS course is not limited to one org.
+**Answer:** org-scoped classes can reuse the current LMS without rewriting the vendor. The full shape is one cohort per Home Org, seat sync, org authoring, and a host gate in front of the existing calls. That full project is not a setting. Round 9 built only the access check: a host table and host routes that refuse enroll and open. It did not build the cohort, the seat sync, or org authoring.
 
 ## What Phase C did
 
@@ -73,4 +73,27 @@ The small check that shipped is `org_posts.members_only` on a class post (defaul
 
 LMS course progress is still read only by the existing learner routes. `GET /api/portal/lms/courses` (what `/portal/learning` already lists) is the enrolled-course view, including percent complete. The feed and My learning do not call `myCourses()`. That function, through `server/src/lms/runtime.js`, boots a second MySQL pool. A class post is not an enrollment, so its Started / Completed state lives in `org_post_progress` instead.
 
-Doing the real org-only LMS check would still take the six steps above: a host side table, one cohort per Home Org, seat sync when Home Org changes, portal routes that check the side table before the existing LMS calls, a catalogue filter so an org course is not offered to every member, and org authoring that is not the staff `/api/lms` admin role. None of that is in 2.9.5.
+## What Round 9 did (2.9.6)
+
+The vendor package was not edited. No `organization_id` was added to a vendor table. `loadRuntime()` is still not called from the feed.
+
+The check that shipped is host table `lms_org_course_access` (`organization_id`, `course_id`). An org admin marks a course from Organization → Settings (`/api/portal/org/lms-access`). KC staff do the same from Posts → Learning (`/api/partners/lms-access`). A course with at least one row is org-only. Home Org members of a listed org, and KC staff, can enroll and open it. Anyone else gets `This course is only for Home Org members of <Org name>.` KC staff means a session role `admin` or `manager`, or permission `lms.read`, `lms.write`, `partners.read`, or `partners.write`. View-as is not staff. Flag off, or the table missing, allows every existing path.
+
+Enforcement runs in the host routes before the vendor call and before a charge:
+
+- Portal course, lesson, quiz, progress, submissions, and certificate routes call `assertSlug`, `assertLesson`, or `assertQuiz`.
+- Portal catalogue, my courses, and the transcript drop org-only rows the person cannot take. A transcript does not list those titles.
+- Public `/api/lms-checkout/courses` omits every org-only course. Public course detail returns 403 when any access row exists, including for a member. Members use the portal.
+- Card signup, saved-card signup, and the ACH completion check the contact before the charge. An unknown email on the intent step is treated as public and is refused when the course is org-only.
+- Staff `POST /api/lms/cohorts/:id/members` refuses a contact whose Home Org is not on the list for an org-only course on that cohort. A KC staff contact is allowed.
+
+What did not ship, and what it would take:
+
+1. The side table shipped, as an access list. It does not create cohorts.
+2. One cohort per Home Org, and a write-path that moves `lms_cohort_members` when Home Org changes (assignment, import, signup, and a later sponsor change). Followers stay off that roster. Kingdom Direct stays off it. Do not reuse the paid `{title} — Self-Enrolled` cohort.
+3. Releasing the org’s courses only to that cohort (`lms_cohort_courses`). Today an org-only course can still sit on any cohort the staff release it to. The host blocks the person at enroll and open. It does not rewrite the release.
+4. Org-admin authoring that calls the existing create, edit, and publish functions after the side-table check. Do not send org admins to `/api/lms`. That role can change every course. This was not built.
+5. The catalogue filter shipped on the host responses listed above. `browseCatalogue` inside the vendor still returns every published course. The host drops org-only rows afterward, so a page can be short and the vendor total can still count hidden rows.
+6. Progress, quizzes, submissions, and certificates stay the tables they are. No second progress table was added.
+
+Until steps 2–4 are built, marking a course org-only limits who can enroll and open it. It does not give the org a cohort, a roster that follows Home Org, or a way to author the course.

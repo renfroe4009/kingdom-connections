@@ -25,6 +25,7 @@ const { db } = require('../db');
 const moduleSettings = require('../services/moduleSettings');
 const { membershipTerms } = require('../services/membershipTerms');
 const { loadRuntime, contextFor } = require('../lms/runtime');
+const lmsAccess = require('../services/lmsOrgAccess');
 const { requireAuth } = require('../middleware/auth');
 const { requirePortal } = require('./portal');
 
@@ -60,9 +61,11 @@ router.get('/courses', async (req, res, next) => {
   try {
     const { schema, db: lmsDb } = await loadRuntime();
     const courses = await lmsDb.select().from(schema.courses).where(eq(schema.courses.status, 'published'));
+    const blocked = await lmsAccess.restrictedCourseIds();
+    const visible = courses.filter((course) => !blocked.has(String(course.id)));
     const [pricingRows] = await db.query('SELECT * FROM lms_course_pricing');
     const pricingByCourse = new Map(pricingRows.map((p) => [p.course_id, p]));
-    res.json(courses.map((c) => ({ ...c, pricing: pricingByCourse.get(c.id) || { access_type: 'free' } })));
+    res.json(visible.map((c) => ({ ...c, pricing: pricingByCourse.get(c.id) || { access_type: 'free' } })));
   } catch (err) { next(err); }
 });
 
@@ -71,6 +74,7 @@ router.get('/courses/:slug', async (req, res, next) => {
     const { schema, db: lmsDb } = await loadRuntime();
     const [course] = await lmsDb.select().from(schema.courses).where(eq(schema.courses.slug, req.params.slug));
     if (!course || course.status !== 'published') return res.status(404).json({ error: 'No such course.' });
+    await lmsAccess.assertPublicCourse(course.id);
 
     // Syllabus preview — titles only, no lesson body/attachments/video, and
     // only published lessons/modules. Deliberately not getCourse() (which
@@ -121,6 +125,9 @@ router.post('/courses/:slug/signup-intent', async (req, res, next) => {
     if (!donor.email) return res.status(400).json({ error: 'Email is required' });
     const { course, pricing, error } = await loadPaidCourse(req.params.slug);
     if (error) return res.status(400).json({ error });
+    const [[known]] = await db.query('SELECT id FROM contacts WHERE email = :email LIMIT 1', { email: donor.email });
+    if (known) await lmsAccess.assertEnrollment({ contactId: known.id, courseId: course.id });
+    else await lmsAccess.assertPublicCourse(course.id);
 
     const [ins] = await db.query(
       `INSERT INTO payment_intents (kind, surface, payload, expires_at)
@@ -151,6 +158,7 @@ router.post('/courses/:slug/signup', async (req, res, next) => {
     if (amount <= 0) return res.status(400).json({ error: 'This course has no price configured.' });
 
     const contactId = await upsertDonorContact(donor);
+    await lmsAccess.assertEnrollment({ contactId, courseId: course.id });
 
     const cfg = await getGateway('valor', null);
     if (!cfg) return res.status(400).json({ error: 'No active Valor gateway configured' });
@@ -350,6 +358,11 @@ router.post('/courses/:slug/signup-saved', requireAuth, requirePortal, async (re
 
     const { course, pricing, error } = await loadPaidCourse(req.params.slug);
     if (error) return res.status(400).json({ error });
+    await lmsAccess.assertEnrollment({
+      contactId,
+      courseId: course.id,
+      staff: lmsAccess.isStaffUser(req.user),
+    });
     const amount = Number(pricing.price) || 0;
     if (amount <= 0) return res.status(400).json({ error: 'This course has no price configured.' });
 
