@@ -363,6 +363,7 @@ router.get('/org/commissions', requireAuth, requirePortalUser, requireReady, req
         { label: 'Period', key: 'period' },
         { label: 'Earned', value: (row) => rules.dollars(row.earned_cents) },
         { label: 'Clawbacks', value: (row) => rules.dollars(row.clawback_cents) },
+        { label: rules.EARLIER_MONTHS_LABEL, value: (row) => rules.dollars(row.prior_unclosed_cents) },
         { label: 'Carried forward', value: (row) => rules.dollars(row.carried_forward_cents) },
         { label: 'Net', value: (row) => rules.dollars(row.net_cents) },
         { label: 'Paid', value: (row) => rules.dollars(row.paid_cents) },

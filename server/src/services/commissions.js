@@ -1036,17 +1036,7 @@ async function previewPayout(closeId, userId) {
 }
 
 function csvForLines(lines) {
-  return rules.toCsv(lines, [
-    { label: 'Sponsor', key: 'sponsor_name' },
-    { label: 'Sponsor id', key: 'sponsor_org_id' },
-    { label: 'Earned', value: (row) => rules.dollars(row.earned_cents) },
-    { label: 'Clawbacks', value: (row) => rules.dollars(row.clawback_cents) },
-    { label: 'Prior unclosed', value: (row) => rules.dollars(row.prior_unclosed_cents) },
-    { label: 'Carried forward', value: (row) => rules.dollars(row.carried_forward_cents) },
-    { label: 'Paid', value: (row) => rules.dollars(row.paid_cents) },
-    { label: 'Net owed', value: (row) => rules.dollars(row.net_owed_cents) },
-    { label: 'Paid status', key: 'paid_status' },
-  ]);
+  return rules.toCsv(lines, rules.statementCsvColumns());
 }
 
 async function markExported(id, userId) {

@@ -1,6 +1,6 @@
 # Sponsor commissions — $2 per member per membership year
 
-Client `2.10.1`. Migration `008_commissions` (additive, idempotent, no drops). Routes 404 until `feature.home_org` is on. Version 2.10.1 does not add a table or a column.
+Client `2.10.2`. Migration `008_commissions` (additive, idempotent, no drops). Routes 404 until `feature.home_org` is on. Version 2.10.2 does not add a table or a column.
 
 The $2 is a credit Kingdom Connections owes each Kingdom Partner. It is not a charge to the member or the organization. This round does not charge a card, call a payment gateway, move money, send email or SMS, or calculate the 10% sponsor share. Payout stays outside the app: export a CSV, then mark the sponsor paid. The 10% share and org grants are not built.
 
@@ -44,6 +44,8 @@ Pending and failed payments do not earn. A comped or $0 payment does not open a 
 
 Each membership year that opens, including a renewal, records its own sponsor on `membership_years.sponsor_org_id` and on the commission entry. That sponsor is the member’s Home Org at the earning payment. Decided by Steve, Dec 15 2026. A Home Org change leaves the year that is already open with the org that earned it. The next membership year credits the new org. The same exclusion rules apply to that new org: Kingdom Direct, the default Home Org, an organization named Kingdom Connections or Kingdom Connection, and a null Home Org earn nothing. The self-sponsored check uses the new org. Comped and net $0 payments stay event-only and do not open a year.
 
+Decided by Steve, Dec 15 2026. Kingdom Connections staff approve Home Org changes. That is the existing staff assignment (`partners.write`) on the contact, the bulk bar, and CSV import. An org admin does not approve a member’s move. This is not an open question, and this version does not add an approval queue.
+
 A refund clawback uses the sponsor on the earned entry for that year. A switch during the year leaves that clawback with the org that earned the year.
 
 Backfill (dry-run unless apply is explicit) uses `home_org_history` at `received_at` for each year it opens. When no history row exists at that time, it uses the contact’s current `home_org_id`. It sets `sponsor_source` to `backfill` on a stamp that is still null, including when the sponsor is null. It does not rewrite a locked subscription, an existing membership year, a commission entry, a close, or a payment.
@@ -68,9 +70,9 @@ A draft is one row per sponsor for a Central month:
 
 - Earned — `earned` entries in that period that are not already on a close
 - Clawbacks — `clawback` entries in that period (negative)
-- Prior unclosed — earlier-period entries that still have `close_id` null
+- Earlier months, not yet closed — earlier-period entries that still have `close_id` null. Screens and CSV headers use this label. The column and the JSON field stay `prior_unclosed_cents`.
 - Carried forward — the unpaid remainder of the latest prior approved or exported close only (that close’s net already includes older carry)
-- Net owed — earned + clawbacks + prior unclosed + carried forward, minus amounts marked paid
+- Net owed — earned + clawbacks + earlier months not yet closed + carried forward, minus amounts marked paid
 
 A sponsor with only a leftover balance is included. A negative net carries forward. It is not marked paid. Overpay is rejected. A reference that looks like a routing number, account number, ABA, IBAN, or SWIFT is rejected. Methods are check, ACH, or other. ACH here is a note on a check-register style mark-paid. It does not send an ACH file.
 
@@ -78,7 +80,7 @@ Approving stamps `close_id` on the included entries, snapshots the lines and the
 
 Month-end active members: `membership_tier_id` set, `start_date` on or before the last Central day, `end_date` null or on or after that day, status not `canceled`. Paused memberships count. When `sponsor_locked_at` is set, the count uses the original `sponsor_org_id` (null is Kingdom Direct). Otherwise the current Home Org is used, unless that org is Kingdom Direct. Active counts are separate from the $2 year sponsor. An approved or exported close keeps the totals and counts it stored.
 
-Approve closes in month order. Approving a later month while an earlier month is still a draft attaches that earlier month’s open entries to the later close as prior unclosed.
+Approve closes in month order. Approving a later month while an earlier month is still a draft attaches that earlier month’s open entries to the later close as earlier months not yet closed (`prior_unclosed_cents`). The close table says “Credits from months not yet approved roll into this close.” A ? next to that column explains the same rule in plain words.
 
 The optional cron is `0 6 1 * *` in America/Chicago and drafts the previous Central month. It starts only when `COMMISSIONS_CRON_ENABLED=1`, in both `server/src/index.js` and the job. Staging leaves it unset. Staff can create a draft by hand at any time.
 
@@ -161,7 +163,7 @@ Triggers, when the database user can create them, block UPDATE and DELETE on `me
 5. Single-admin approval. If no other user has `commissions.approve` or the admin role, the creator may approve, and the close stores a warning.
 6. Backfill of historical payments uses Home Org history at payment time for each year, otherwise the current Home Org. It does not rewrite a locked stamp or an existing year. It is dry-run until someone passes `--apply` or `dry_run: false`.
 7. Close timing. Staff can draft any month by hand. The cron (1st of the month, 6:00 AM Central, previous month) stays off unless `COMMISSIONS_CRON_ENABLED=1`.
-8. Approving out of month order can attach earlier open entries to a later close as prior unclosed. Refresh drafts and approve in order.
+8. Approving out of month order can attach earlier open entries to a later close as earlier months not yet closed (`prior_unclosed_cents`). Refresh drafts and approve in order.
 9. No proration. The design is $2 once per membership year.
 10. Kingdom Direct, the default Home Org, and an organization named Kingdom Connections earn nothing.
 11. Triggers may be skipped when the database user lacks `TRIGGER` privilege. The service still treats the ledger as append-only.

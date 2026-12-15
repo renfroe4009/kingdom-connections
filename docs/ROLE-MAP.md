@@ -24,6 +24,7 @@ What they can do:
 - Open every Kingdom Partner: name, status, public, default, member count, link to the organization page.
 - Run the three read-only sponsor reports and export CSV. Membership revenue is gross, refunds, and net, attributed by each member’s current Home Org. Those three reports do not calculate the $2 or the 10% share.
 - Draft, approve, export, and mark paid the monthly $2 commission close. Preview payout does not send money. See `docs/COMMISSIONS.md`. Paying the sponsor is still outside the app.
+- Approve Home Org changes on a contact, a bulk selection, or a CSV import (`partners.write`). Decided by Steve, Dec 15 2026. An org admin does not approve that change.
 - Edit the Kingdom Partner card, including who may edit the public card and each linked portal user’s org role (`admin` or `viewer`).
 - Link or unlink a portal user to an organization at Settings → Portal Users. That updates `contacts.organization_id` only, and the portal user must already have a contact.
 - **View as user** on Portal Users, a contact, and an organization. Permission `portal.impersonate`. 15-minute read-only portal session. Banner: Viewing as &lt;name&gt; - Exit.
@@ -314,11 +315,13 @@ Role effects:
 
 ### Round 10 — $2 sponsor commission
 
-Built. Client `2.10.1`. Migration `008_commissions`. Full rules and the open questions for Steve are in `docs/COMMISSIONS.md`.
+Built. Client `2.10.2`. Migration `008_commissions`. Full rules and the open questions for Steve are in `docs/COMMISSIONS.md`.
 
 The $2 is owed by Kingdom Connections to the sponsor, once per membership year. Kingdom Direct earns nothing. A commission error does not fail a payment. Nothing in this round charges a card or calls a gateway. `commissions.payouts_enabled` stays false. The draft cron stays off unless `COMMISSIONS_CRON_ENABLED=1`.
 
 Decided by Steve, Dec 15 2026. When a member switches Home Org, the new org earns that member’s $2 starting with the next membership year, including a renewal. The year already open stays with the org that earned it. The subscription stamp stays the original sponsor.
+
+Decided by Steve, Dec 15 2026. Kingdom Connections staff approve Home Org changes. Org admins do not. That decision is not an open question.
 
 Role effects:
 

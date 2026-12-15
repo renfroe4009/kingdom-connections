@@ -254,12 +254,50 @@ async function main() {
   await test('org statement shape has amounts and omits reference and bank fields', () => {
     const row = rules.shapeOrgStatement({
       period: '2026-01', close_status: 'approved', earned_cents: 200, clawback_cents: 0,
-      carried_forward_cents: 0, net_cents: 200, paid_cents: 0, paid_on: null, reference: 'secret',
+      prior_unclosed_cents: 400, carried_forward_cents: 0, net_cents: 200, paid_cents: 0, paid_on: null, reference: 'secret',
     });
     assertEq(row.earned_cents, 200);
+    assertEq(row.prior_unclosed_cents, 400);
     assertEq(row.paid_status, 'unpaid');
     assertEq(Object.hasOwn(row, 'reference'), false);
     assertEq(Object.hasOwn(row, 'account'), false);
+  });
+
+  await test('CSV header uses the earlier-months label and the JSON field stays prior_unclosed_cents', () => {
+    const row = {
+      sponsor_name: 'Grace',
+      sponsor_org_id: 10,
+      earned_cents: 0,
+      clawback_cents: 0,
+      prior_unclosed_cents: 400,
+      carried_forward_cents: 0,
+      paid_cents: 0,
+      net_owed_cents: 400,
+      paid_status: 'unpaid',
+    };
+    const csv = rules.toCsv([row], rules.statementCsvColumns());
+    const header = csv.split('\n')[0];
+    assert(header.includes('Earlier months, not yet closed'), header);
+    assert(!/Prior unclosed/i.test(header), header);
+    assertEq(Object.hasOwn(row, 'prior_unclosed_cents'), true);
+    assert(!Object.keys(row).some((key) => key.includes('earlier')));
+    assert(csv.includes('4.00'), csv);
+    const cleared = rules.toCsv([{ ...row, prior_unclosed_cents: 0 }], rules.statementCsvColumns());
+    const amountCell = cleared.split('\n')[1].split(',')[4];
+    assertEq(amountCell, '0.00');
+    const service = fs.readFileSync(path.join(__dirname, '../src/services/commissions.js'), 'utf8');
+    const portal = fs.readFileSync(path.join(__dirname, '../src/routes/orgPortal.js'), 'utf8');
+    const adminPage = fs.readFileSync(path.join(__dirname, '../../client/src/admin/pages/CommissionsAdminPage.jsx'), 'utf8');
+    const orgPage = fs.readFileSync(path.join(__dirname, '../../client/src/admin/pages/portal/PortalOrganization.jsx'), 'utf8');
+    assert(service.includes('statementCsvColumns()'));
+    assert(!service.includes('Prior unclosed'));
+    assert(portal.includes('EARLIER_MONTHS_LABEL'));
+    assert(!portal.includes('Prior unclosed'));
+    assert(adminPage.includes('EarlierMonthsColumnTitle'));
+    assert(adminPage.includes('Credits from months not yet approved roll into this close.'));
+    assert(!adminPage.includes('Prior unclosed'));
+    assert(orgPage.includes('EarlierMonthsColumnTitle'));
+    assert(!orgPage.includes('Prior unclosed'));
   });
 
   const store = blankStore();
@@ -568,7 +606,7 @@ async function main() {
     assert(portal.includes('orgStatements(req.orgAccess.organizationId'));
     assert(!portal.includes('req.query.organization'));
     const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '../../client/package.json'), 'utf8'));
-    assertEq(pkg.version, '2.10.1');
+    assertEq(pkg.version, '2.10.2');
     const runner = fs.readFileSync(path.join(__dirname, '../src/migrations/runner.js'), 'utf8');
     assert(runner.includes('008_commissions'));
   });

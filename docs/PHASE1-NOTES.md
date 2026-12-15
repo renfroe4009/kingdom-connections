@@ -1,6 +1,6 @@
 # Phase 1 — Home Org and Kingdom Partners
 
-Phase 1 adds a Home Org on each contact, a Kingdom Partner profile on an organization, an append-only history of Home Org changes, signup links, admin assignment (contact, bulk, CSV), automatic `Partner: <name>` tags, a Members Sponsor column, and a feature flag. Phase 1 itself does not add commissions, membership-year crediting, sponsor stamping on subscriptions, grants, or channels. Round 10 (client `2.10.1`) adds the $2 sponsor commission, membership years, and the sponsor stamp on subscriptions. See `docs/COMMISSIONS.md`. Grants, channels, and the 10% sponsor share are still not built. There is no separate partner login. Kingdom Partner tools are a section of the existing customer portal when the portal user’s contact is linked to that organization.
+Phase 1 adds a Home Org on each contact, a Kingdom Partner profile on an organization, an append-only history of Home Org changes, signup links, admin assignment (contact, bulk, CSV), automatic `Partner: <name>` tags, a Members Sponsor column, and a feature flag. Phase 1 itself does not add commissions, membership-year crediting, sponsor stamping on subscriptions, grants, or channels. Round 10 (client `2.10.2`) adds the $2 sponsor commission, membership years, and the sponsor stamp on subscriptions. See `docs/COMMISSIONS.md`. Grants, channels, and the 10% sponsor share are still not built. There is no separate partner login. Kingdom Partner tools are a section of the existing customer portal when the portal user’s contact is linked to that organization.
 
 `contacts.organization_id` is unchanged. It is still the billing / portal / mobile organization. Home Org is `contacts.home_org_id`. Null means Kingdom Direct.
 
@@ -156,7 +156,7 @@ Scoped staff (manager) must own both the contact and the target organization. Ad
 ## Behavior defaults
 
 - No Home Org is allowed. The label is Kingdom Direct.
-- Only a Kingdom Connections admin (`partners.write`) changes Home Org. Future membership years crediting the new org is not this phase.
+- Decided by Steve, Dec 15 2026. Kingdom Connections staff approve Home Org changes. Only a Kingdom Connections admin (`partners.write`) sets or clears Home Org. An org admin does not. The next membership year credits the new org. See `docs/COMMISSIONS.md`.
 - Admin assignment allows `active` or `paused` partners. `invited` and `ended` cannot be newly assigned. Null clears to Kingdom Direct and removes `Partner: ` tags.
 - Public signup (`/join?partner=slug` or a code) uses mode `if_empty`. A null Home Org is set. The same org increments that link's `use_count` and does not write another history row. A different existing Home Org is left alone and does not increment `use_count`.
 - Only an `active` partner with an active, unexpired link attributes a signup. Slug resolves as source `signup_link`. A code resolves as source `code`.
@@ -463,11 +463,13 @@ The LMS org-only check is host-side. `server/vendor/kcc-lms` is unchanged. What 
 
 ## Round 10 — $2 sponsor commission
 
-Client version is `2.10.1`. Migration `008_commissions` (runner name, idempotent, no drops, nullable sponsor columns and `payments.voided_at`). New tables: `membership_years`, `membership_events`, `commission_closes`, `commission_entries`, `commission_close_lines`, `commission_payments`, `commission_active_counts`, `commission_payout_dry_runs`. Permissions `commissions.manage` and `commissions.approve` (admin role, MFA required). `commissions.payouts_enabled` is inserted as false. Routes 404 until `feature.home_org` is on. The cron stays off unless `COMMISSIONS_CRON_ENABLED=1`. Version 2.10.1 does not add a migration.
+Client version is `2.10.2`. Migration `008_commissions` (runner name, idempotent, no drops, nullable sponsor columns and `payments.voided_at`). New tables: `membership_years`, `membership_events`, `commission_closes`, `commission_entries`, `commission_close_lines`, `commission_payments`, `commission_active_counts`, `commission_payout_dry_runs`. Permissions `commissions.manage` and `commissions.approve` (admin role, MFA required). `commissions.payouts_enabled` is inserted as false. Routes 404 until `feature.home_org` is on. The cron stays off unless `COMMISSIONS_CRON_ENABLED=1`. Version 2.10.2 does not add a migration.
 
 The $2 is a credit Kingdom Connections owes the sponsor, once per membership year, in America/Chicago. It is not a charge. Full rules, endpoints, and the open questions are in `docs/COMMISSIONS.md`. The 10% share is still outside the app.
 
 Decided by Steve, Dec 15 2026. A Home Org switch leaves the open membership year with the org that earned it. The next year, including a renewal, credits the new Home Org. The subscription stamp stays the original sponsor. Existing years, entries, closes, and payments stay as they are.
+
+Decided by Steve, Dec 15 2026. Kingdom Connections staff approve Home Org changes. Org admins do not. That decision is not an open question.
 
 ### Where to click (flag on, after migration 008)
 

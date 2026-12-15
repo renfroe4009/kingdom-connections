@@ -4,6 +4,7 @@ import PageHeader from '../../components/PageHeader.jsx';
 import { parseApiError } from '../../utils/apiError.js';
 import { useAuth } from '../../auth/AuthContext.jsx';
 import { fetchHomeOrgEnabled } from '../../utils/homeOrgFlag.js';
+import { EarlierMonthsColumnTitle } from '../../components/EarlierMonthsHelp.jsx';
 
 function money(cents) {
   return `$${(Number(cents || 0) / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -209,7 +210,7 @@ export default function CommissionsAdminPage() {
               <thead>
                 <tr>
                   <th>Sponsor</th><th className="text-end">Earned</th><th className="text-end">Clawbacks</th>
-                  <th className="text-end">Prior unclosed</th><th className="text-end">Carried forward</th>
+                  <th className="text-end" style={{ verticalAlign: 'middle' }}><EarlierMonthsColumnTitle /></th><th className="text-end">Carried forward</th>
                   <th className="text-end">Paid</th><th className="text-end">Net owed</th><th>Status</th>
                 </tr>
               </thead>
@@ -230,6 +231,7 @@ export default function CommissionsAdminPage() {
               </tbody>
             </table>
           </div>
+          <p className="small mb-3">Credits from months not yet approved roll into this close.</p>
           {preview && (
             <div className="alert alert-info">
               Preview only. External call: {String(preview.external_call)}. Flag: {String(preview.payouts_enabled)}.
@@ -308,7 +310,7 @@ export default function CommissionsAdminPage() {
         <table className="table table-sm mb-0">
           <thead>
             <tr>
-              {report === 'statement' && <><th>Sponsor</th><th className="text-end">Earned</th><th className="text-end">Clawbacks</th><th className="text-end">Net owed</th><th>Paid</th></>}
+              {report === 'statement' && <><th>Sponsor</th><th className="text-end">Earned</th><th className="text-end">Clawbacks</th><th className="text-end" style={{ verticalAlign: 'middle' }}><EarlierMonthsColumnTitle /></th><th className="text-end">Net owed</th><th>Paid</th></>}
               {(report === 'new' || report === 'renewals') && <><th>Period</th><th>Sponsor</th><th className="text-end">Members</th></>}
               {(report === 'active' || report === 'totals') && <><th>Scope</th><th>Sponsor</th><th>Tier</th><th className="text-end">Active</th></>}
             </tr>
@@ -321,6 +323,7 @@ export default function CommissionsAdminPage() {
                     <td>{row.sponsor_name}</td>
                     <td className="text-end">{money(row.earned_cents)}</td>
                     <td className="text-end">{money(row.clawback_cents)}</td>
+                    <td className="text-end">{money(row.prior_unclosed_cents)}</td>
                     <td className="text-end">{money(row.net_owed_cents)}</td>
                     <td>{row.paid_status}</td>
                   </>

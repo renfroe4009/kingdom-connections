@@ -11,6 +11,7 @@ import OrgLearningReport from '../../../components/OrgLearningReport.jsx';
 import { formatCentralTime } from '../../../utils/date.js';
 import ReportButton from '../../../components/ReportButton.jsx';
 import LmsOrgAccessCard from '../../../components/LmsOrgAccessCard.jsx';
+import { EarlierMonthsColumnTitle } from '../../../components/EarlierMonthsHelp.jsx';
 
 function money(value) {
   return `$${Number(value || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -410,6 +411,7 @@ export default function PortalOrganization() {
                   <thead>
                     <tr>
                       <th>Month</th><th className="text-end">Earned</th><th className="text-end">Clawbacks</th>
+                      <th className="text-end" style={{ verticalAlign: 'middle' }}><EarlierMonthsColumnTitle /></th>
                       <th className="text-end">Carried forward</th><th className="text-end">Net owed</th><th>Paid</th><th>Paid on</th>
                     </tr>
                   </thead>
@@ -419,13 +421,14 @@ export default function PortalOrganization() {
                         <td>{row.period}</td>
                         <td className="text-end">{money(row.earned_cents / 100)}</td>
                         <td className="text-end">{money(row.clawback_cents / 100)}</td>
+                        <td className="text-end">{money(row.prior_unclosed_cents / 100)}</td>
                         <td className="text-end">{money(row.carried_forward_cents / 100)}</td>
                         <td className="text-end">{money(row.net_owed_cents / 100)}</td>
                         <td>{row.paid_status}</td>
                         <td>{row.paid_on || '—'}</td>
                       </tr>
                     ))}
-                    {!commissions?.rows?.length && <tr><td colSpan="7" className="text-muted">No approved statement yet.</td></tr>}
+                    {!commissions?.rows?.length && <tr><td colSpan="8" className="text-muted">No approved statement yet.</td></tr>}
                   </tbody>
                 </table>
                 <p className="small mb-0">{commissions?.ten_percent?.title}: {commissions?.ten_percent?.detail || 'Handled by Kingdom Connections outside this app.'}</p>

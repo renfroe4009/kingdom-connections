@@ -552,6 +552,9 @@ function bucketActive(rows, monthEnd) {
   };
 }
 
+// User-facing words. Database columns and JSON fields stay prior_unclosed_cents.
+const EARLIER_MONTHS_LABEL = 'Earlier months, not yet closed';
+
 function shapeOrgStatement(row) {
   const paid = Number(row.paid_cents || 0);
   const net = Number(row.net_cents || 0) - paid;
@@ -564,6 +567,7 @@ function shapeOrgStatement(row) {
     close_status: row.close_status,
     earned_cents: Number(row.earned_cents || 0),
     clawback_cents: Number(row.clawback_cents || 0),
+    prior_unclosed_cents: Number(row.prior_unclosed_cents || 0),
     carried_forward_cents: Number(row.carried_forward_cents || 0),
     net_cents: Number(row.net_cents || 0),
     paid_cents: paid,
@@ -571,6 +575,20 @@ function shapeOrgStatement(row) {
     paid_status,
     paid_on: row.paid_on || null,
   };
+}
+
+function statementCsvColumns() {
+  return [
+    { label: 'Sponsor', key: 'sponsor_name' },
+    { label: 'Sponsor id', key: 'sponsor_org_id' },
+    { label: 'Earned', value: (row) => dollars(row.earned_cents) },
+    { label: 'Clawbacks', value: (row) => dollars(row.clawback_cents) },
+    { label: EARLIER_MONTHS_LABEL, value: (row) => dollars(row.prior_unclosed_cents) },
+    { label: 'Carried forward', value: (row) => dollars(row.carried_forward_cents) },
+    { label: 'Paid', value: (row) => dollars(row.paid_cents) },
+    { label: 'Net owed', value: (row) => dollars(row.net_owed_cents) },
+    { label: 'Paid status', key: 'paid_status' },
+  ];
 }
 
 function csvEscape(value) {
@@ -626,7 +644,9 @@ module.exports = {
   isActiveMembership,
   sponsorKeyForActive,
   bucketActive,
+  EARLIER_MONTHS_LABEL,
   shapeOrgStatement,
+  statementCsvColumns,
   toCsv,
   dollars,
 };
