@@ -461,7 +461,8 @@ async function listAttendees({ postId, organizationId = null, staff = false, que
   const [rows] = await db.query(
     `SELECT /* attendee-list */ r.response, r.updated_at,
             TRIM(CONCAT(COALESCE(c.first_name, ''), ' ', COALESCE(c.last_name, ''))) AS contact_name,
-            u.name AS user_name, c.email, c.phone, c.home_org_id
+            TRIM(CONCAT(COALESCE(u.first_name, ''), ' ', COALESCE(u.last_name, ''))) AS user_name,
+            c.email, c.phone, c.home_org_id
        FROM org_post_rsvps r
        JOIN users u ON u.id = r.user_id
        LEFT JOIN contacts c ON c.id = u.contact_id

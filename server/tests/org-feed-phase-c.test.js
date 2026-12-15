@@ -367,6 +367,31 @@ function assertEq(actual, expected, msg) {
   }
 }
 
+function schemaColumns(schemaSql, table) {
+  const match = schemaSql.match(new RegExp(`CREATE TABLE \`${table}\` \\(([\\s\\S]*?)\\n\\) ENGINE`));
+  if (!match) throw new Error(`schema is missing ${table}`);
+  const columns = new Set();
+  for (const line of match[1].split('\n')) {
+    const col = line.match(/^\s*`([a-zA-Z0-9_]+)`/);
+    if (col) columns.add(col[1]);
+  }
+  if (!columns.size) throw new Error(`schema parsed no columns for ${table}`);
+  return columns;
+}
+
+function assertSqlColumnsExist(sql, schemaSql) {
+  const aliases = {};
+  for (const [, table, alias] of sql.matchAll(/\b(?:FROM|JOIN)\s+`?([a-z0-9_]+)`?\s+([a-z][a-z0-9_]*)/gi)) {
+    aliases[alias] = schemaColumns(schemaSql, table);
+  }
+  const refs = [...sql.matchAll(/\b([a-z][a-z0-9_]*)\.([a-z][a-z0-9_]*)\b/gi)];
+  assert(refs.length > 0, 'SQL has qualified columns');
+  for (const [, alias, column] of refs) {
+    assert(aliases[alias], `${alias}.${column} uses an unknown table alias`);
+    assert(aliases[alias].has(column), `${alias}.${column} is not a column in db/schema.sql`);
+  }
+}
+
 function enable() {
   process.env.HOME_ORG_ENABLED = '1';
   homeOrg.resetHomeOrgCache();
@@ -750,6 +775,56 @@ function badgeKeys() {
     assertEq(listed.started_count, 0, 'follower is not in the org count');
     const countSql = state.queries.find((sql) => sql.includes('class-counts'));
     assert(countSql && countSql.includes('c.home_org_id = :homeOrgId'), 'org counts join home org');
+  });
+
+  await test('attendee SQL only references columns in the schema', async () => {
+    const schema = fs.readFileSync(path.resolve(__dirname, '..', '..', 'db', 'schema.sql'), 'utf8');
+    const users = schemaColumns(schema, 'users');
+    const contacts = schemaColumns(schema, 'contacts');
+    assert(!users.has('name'), 'users has first_name and last_name, not name');
+    assert(users.has('first_name') && users.has('last_name'), 'users name columns');
+    assert(contacts.has('first_name') && contacts.has('last_name'), 'contacts name columns');
+
+    enable();
+    const upcoming = addPost({
+      id: 4,
+      post_type: 'event',
+      title: 'Picnic',
+      event_starts_at: '2027-06-01 17:00:00',
+    });
+    const saved = { ...PEOPLE[5] };
+    PEOPLE[5] = { ...saved, contact_name: '' };
+    try {
+      seeAs(5, 10);
+      await request(app).post(`/api/portal/posts/${upcoming.id}/rsvp`).send({ response: 'yes' });
+      linkOrg('admin', 10);
+      state.queries = [];
+      const list = await request(app).get(`/api/portal/org/posts/${upcoming.id}/rsvps`);
+      assertEq(list.status, 200, 'list');
+      const sql = state.queries.find((item) => item.includes('attendee-list'));
+      assert(sql, 'attendee query ran');
+      assertSqlColumnsExist(sql, schema);
+      assert(sql.includes('u.first_name') && sql.includes('u.last_name'), 'user name is first and last');
+      assert(sql.includes('c.first_name') && sql.includes('c.last_name'), 'contact name is first and last');
+      assert(!/\bu\.name\b/.test(sql), 'query does not select users.name');
+      assertEq(list.body.rows[0].name, 'Ada User', 'blank contact name falls back to the user name');
+      assertEq(list.body.rows[0].relationship, 'member', 'home member');
+      assertEq(list.body.rows[0].email, 'ada@example.com', 'member email stays');
+      assert(!Object.prototype.hasOwnProperty.call(
+        learning.shapeAttendee({
+          contact_name: 'Sam Follower',
+          user_name: 'Sam User',
+          email: 'secret@example.com',
+          phone: '999-0000',
+          home_org_id: 99,
+          response: 'maybe',
+          updated_at: '2026-06-01 15:00:00',
+        }, 10),
+        'email'
+      ), 'a non-member row is name only');
+    } finally {
+      PEOPLE[5] = saved;
+    }
   });
 
   const failed = results.filter((row) => !row.ok);
