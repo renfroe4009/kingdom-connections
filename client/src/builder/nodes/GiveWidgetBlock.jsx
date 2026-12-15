@@ -167,12 +167,22 @@ export default function GiveWidgetBlock({
     ? tiersForMembershipTab(tiers, activeTab, { listPinned: tabIndex === firstMembershipIndex })
       .map((t) => ({ value: Number(t.price), tierSlug: t.slug, popular: Boolean(parseTierBenefits(t.benefits_json).badge) }))
     : (activeTab ? parseAmounts(activeTab.amounts) : []);
-  const impact = activeTab?.impact || impactText || '';
+  const tabImpact = activeTab?.impact || impactText || '';
 
   const [frequency, setFrequency] = useState('once');
   const [amount, setAmount] = useState(() => Number(presets[0]?.value) || 0);
   const [tierSlug, setTierSlug] = useState(() => presets[0]?.tierSlug || null);
   const [custom, setCustom] = useState('');
+  // A tier can opt out of monthly billing (benefits_json.one_time_only) and
+  // carry its own impact line (benefits_json.impact). Other tiers unchanged.
+  const selectedTierBenefits = isMembership && tierSlug
+    ? parseTierBenefits((tiers || []).find((t) => t.slug === tierSlug)?.benefits_json)
+    : {};
+  const oneTimeOnly = selectedTierBenefits.one_time_only === true;
+  const impact = (typeof selectedTierBenefits.impact === 'string' && selectedTierBenefits.impact.trim()) || tabImpact;
+  useEffect(() => {
+    if (oneTimeOnly && frequency !== 'once') setFrequency('once');
+  }, [oneTimeOnly, frequency]);
   const [step, setStep] = useState(1);
   const [donor, setDonor] = useState({ first_name: '', last_name: '', email: '' });
   const [coverFees, setCoverFees] = useState(false);
@@ -329,7 +339,7 @@ export default function GiveWidgetBlock({
       setMembershipSignup({
         tierSlug,
         donor,
-        frequency,
+        frequency: oneTimeOnly ? 'once' : frequency,
         ...(partnerAttr?.partner ? { partner: partnerAttr.partner } : {}),
         ...(partnerAttr?.code ? { code: partnerAttr.code } : {}),
         ...(sponsorPicker.enabled ? { sponsor: sponsorSlug || '' } : {}),
@@ -454,10 +464,12 @@ export default function GiveWidgetBlock({
                   <input type="radio" name={`${domId}-freq`} checked={frequency === 'once'} onChange={() => setFrequency('once')} />
                   One-time
                 </label>
+                {!oneTimeOnly && (
                 <label>
                   <input type="radio" name={`${domId}-freq`} checked={frequency === 'monthly'} onChange={() => setFrequency('monthly')} />
                   Monthly
                 </label>
+                )}
               </div>
 
               {!tiersLoaded && isMembership ? (
