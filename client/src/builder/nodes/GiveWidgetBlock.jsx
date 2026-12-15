@@ -7,8 +7,10 @@
 //   - 'membership': amounts are LIVE tiers from /api/membership/public/tiers
 //     (skip/limit-sliced exactly like MembershipBlock — same convention,
 //     same reason: membership_tiers has no category column, so sort_order
-//     ranges stand in for "Supporting" vs "Founding" vs "Partner"). A tier's
-//     price is fixed, so the custom-amount field and fee-cover option are
+//     ranges stand in for "Supporting" vs "Founding" vs "Partner"). Pinned
+//     tiers are left out of those slices and listed after the first
+//     membership tab's own tiers, so a pinned card can still be chosen.
+//     A tier's price is fixed, so the custom-amount field and fee-cover option are
 //     hidden for these tabs, but the one-time/monthly toggle stays: one-time
 //     buys a year of membership, monthly bills the tier price every month
 //     until cancelled (server/src/services/membershipTerms.js). The payment
@@ -26,7 +28,7 @@
 // widget's own pre-selection happen together, with no shared React state
 // needed between the two independent builder nodes.
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useEditor, useNode } from '@craftjs/core';
 import api from '../../api/client.js';
 import DonationCheckout from '../../frontend/components/DonationCheckout.jsx';
@@ -34,6 +36,7 @@ import DonationRecurringCheckout from '../../frontend/components/DonationRecurri
 import MembershipCheckout from '../../frontend/components/MembershipCheckout.jsx';
 import { FieldGroup, NumberField, RepeaterField, SelectField, TextField, TextareaField, ToggleField } from '../fields/index.jsx';
 import { IDENTITY_DEFAULTS, cx, useDomIdentity, useNodeRef } from './nodeUtils.js';
+import { membershipTabIndexForSlug, parseTierBenefits, tiersForMembershipTab } from '../../utils/tierBenefits.js';
 
 const money = (n) => `$${Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: Number.isInteger(Number(n)) ? 0 : 2, maximumFractionDigits: 2 })}`;
 
@@ -142,6 +145,7 @@ export default function GiveWidgetBlock({
 
   const [tiers, setTiers] = useState([]);
   const [tiersLoaded, setTiersLoaded] = useState(false);
+  const pendingTierSlug = useRef('');
 
   useEffect(() => {
     if (!tabList.some((t) => t.kind === 'membership')) { setTiersLoaded(true); return; }
@@ -158,9 +162,10 @@ export default function GiveWidgetBlock({
   // donation tab's are its own configured amount spec. Either way each
   // preset carries `tierSlug` when (and only when) it's a real tier, since
   // that's what decides the checkout routing below.
+  const firstMembershipIndex = tabList.findIndex((tab) => tab.kind === 'membership');
   const presets = isMembership
-    ? tiers.slice(Math.max(0, Number(activeTab.skip) || 0), (Number(activeTab.limit) || 0) > 0 ? Math.max(0, Number(activeTab.skip) || 0) + Number(activeTab.limit) : undefined)
-      .map((t) => ({ value: Number(t.price), tierSlug: t.slug, popular: Boolean((t.benefits_json || {}).badge) }))
+    ? tiersForMembershipTab(tiers, activeTab, { listPinned: tabIndex === firstMembershipIndex })
+      .map((t) => ({ value: Number(t.price), tierSlug: t.slug, popular: Boolean(parseTierBenefits(t.benefits_json).badge) }))
     : (activeTab ? parseAmounts(activeTab.amounts) : []);
   const impact = activeTab?.impact || impactText || '';
 
@@ -238,9 +243,12 @@ export default function GiveWidgetBlock({
   // never point at a price/tier the new tab doesn't offer.
   useEffect(() => {
     if (presets.length) {
-      const preferred = partnerAttr?.default_tier_slug
+      const pending = pendingTierSlug.current;
+      const fromCard = pending ? presets.find((preset) => preset.tierSlug === pending) : null;
+      if (pending) pendingTierSlug.current = '';
+      const preferred = fromCard || (partnerAttr?.default_tier_slug
         ? presets.find((preset) => preset.tierSlug === partnerAttr.default_tier_slug)
-        : null;
+        : null);
       const pick = preferred || presets[0];
       setAmount(Number(pick.value));
       setTierSlug(pick.tierSlug || null);
@@ -252,15 +260,7 @@ export default function GiveWidgetBlock({
   useEffect(() => {
     const slug = partnerAttr?.default_tier_slug;
     if (!slug || !tiersLoaded) return;
-    const idx = tiers.findIndex((tier) => tier.slug === slug);
-    if (idx === -1) return;
-    const tabI = tabList.findIndex((tab) => {
-      if (tab.kind !== 'membership') return false;
-      const from = Math.max(0, Number(tab.skip) || 0);
-      const count = Number(tab.limit) || 0;
-      const to = count > 0 ? from + count : tiers.length;
-      return idx >= from && idx < to;
-    });
+    const tabI = membershipTabIndexForSlug(tiers, tabList, slug);
     if (tabI >= 0) setTabIndex(tabI);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [partnerAttr, tiersLoaded]);
@@ -281,19 +281,14 @@ export default function GiveWidgetBlock({
     function onSelectTier(e) {
       const slug = e?.detail?.tierSlug;
       if (!slug || !tiersLoaded) return;
-      const idx = tiers.findIndex((t) => t.slug === slug);
-      if (idx === -1) return;
-      const tabI = tabList.findIndex((t) => {
-        if (t.kind !== 'membership') return false;
-        const from = Math.max(0, Number(t.skip) || 0);
-        const count = Number(t.limit) || 0;
-        const to = count > 0 ? from + count : tiers.length;
-        return idx >= from && idx < to;
-      });
+      const tier = tiers.find((t) => t.slug === slug);
+      if (!tier) return;
+      const tabI = membershipTabIndexForSlug(tiers, tabList, slug);
       if (tabI === -1) return;
+      pendingTierSlug.current = tier.slug;
       setTabIndex(tabI);
-      setAmount(Number(tiers[idx].price));
-      setTierSlug(tiers[idx].slug);
+      setAmount(Number(tier.price));
+      setTierSlug(tier.slug);
       setCustom('');
       setStep(1);
       setDone(false);

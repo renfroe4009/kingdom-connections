@@ -664,3 +664,40 @@
 .bx-sponsors__join { align-self: flex-start; text-decoration: none; }
 .bx-sponsors__home { font-size: 0.85rem; color: #6b655c; }
 .bx-sponsors__follow-note { display: block; margin: 4px 0 0; font-size: 0.8rem; color: #8a4b08; }
+
+/* Membership card extras. A one-tier block sits in the same 3-up track as
+   Emerald (middle column from 800px up) and stays full width below that.
+   price_suffix inherits the price colour; the note is plain dark text. */
+.join-grid.join-grid--single {
+  margin-top: 1.75rem;
+  margin-bottom: 1.75rem;
+}
+@media (min-width: 800px) {
+  .join-grid.join-grid--single {
+    grid-template-columns: repeat(3, 1fr);
+  }
+  .join-grid.join-grid--single > .tier-card {
+    grid-column: 2;
+    width: auto;
+    max-width: none;
+  }
+}
+.tier-card__price-suffix {
+  font-size: 0.42em;
+  font-weight: 600;
+  font-style: normal;
+  letter-spacing: normal;
+  text-transform: none;
+  margin-left: 0.15em;
+  white-space: nowrap;
+  color: inherit;
+}
+.tier-card__note {
+  font-size: 14px;
+  line-height: 1.45;
+  font-style: normal;
+  font-weight: 400;
+  text-align: center;
+  color: #374151;
+  margin: 0.85rem 0 1rem;
+}

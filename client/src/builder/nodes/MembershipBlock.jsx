@@ -11,7 +11,11 @@
 // (Eagle/Liberty/Patriot), and "Partner" (the $2,500/$5,000/$10,000 tiers) —
 // all reading from the same tier list. Since membership_tiers has no
 // grouping column, `skip`/`limit` slice the single sort_order-ordered list
-// so each instance shows its own range.
+// so each instance shows its own range. A tier with benefits_json.pinned
+// true is left out of that slice, so a cheap pinned tier (the Praying
+// Planet card) cannot push Emerald/Diamond/Ruby into the next block.
+// `tierSlugs` (comma-separated) shows exactly those tiers, in that order,
+// and ignores skip/limit — that is how the pinned card is placed on its own.
 //
 // A tier's button is a plain anchor to #give (the GiveWidgetBlock elsewhere
 // on the page) that also dispatches a `kc:select-tier` window event — no
@@ -29,13 +33,13 @@ import api from '../../api/client.js';
 import { FieldGroup, NumberField, TextField, TextareaField, ToggleField } from '../fields/index.jsx';
 import { IDENTITY_DEFAULTS, cx, useDomIdentity, useNodeRef } from './nodeUtils.js';
 import { sanitizeHtml } from '../../utils/sanitizeHtml.js';
-import { parseTierBenefits } from '../../utils/tierBenefits.js';
+import { parseTierBenefits, selectVisibleTiers } from '../../utils/tierBenefits.js';
 
 function formatPrice(price) {
   return `$${(Number(price) || 0).toLocaleString('en-US', { maximumFractionDigits: 0 })}`;
 }
 
-export default function MembershipBlock({ heading, blurb, footnoteText, skip, limit, showFeatures, ctaTemplate }) {
+export default function MembershipBlock({ heading, blurb, footnoteText, skip, limit, tierSlugs, showFeatures, ctaTemplate }) {
   const ref = useNodeRef();
   const { enabled: editing } = useEditor((state) => ({ enabled: state.options.enabled }));
   const { domId, customClass } = useDomIdentity('membership');
@@ -53,9 +57,8 @@ export default function MembershipBlock({ heading, blurb, footnoteText, skip, li
     return () => { cancelled = true; };
   }, []);
 
-  const from = Math.max(0, Number(skip) || 0);
-  const count = Number(limit) || 0;
-  const visibleTiers = tiers.slice(from, count > 0 ? from + count : undefined);
+  const visibleTiers = selectVisibleTiers(tiers, { skip, limit, tierSlugs });
+  const single = visibleTiers.length === 1;
 
   function selectTier(e, tier) {
     if (editing) { e.preventDefault(); return; }
@@ -77,11 +80,13 @@ export default function MembershipBlock({ heading, blurb, footnoteText, skip, li
       ) : (
         // `founding-grid` when the tiers carry artwork — the design lays those
         // photo cards out on their own grid, with room for the image above.
-        <div className={cx('join-grid', visibleTiers.some((t) => parseTierBenefits(t.benefits_json).image) && 'founding-grid')}>
+        <div className={cx('join-grid', single && 'join-grid--single', visibleTiers.some((t) => parseTierBenefits(t.benefits_json).image) && 'founding-grid')}>
           {visibleTiers.map((tier) => {
             const benefits = parseTierBenefits(tier.benefits_json);
             const { features } = benefits;
             const featured = Boolean(benefits.badge);
+            const priceSuffix = benefits.price_suffix || '';
+            const note = benefits.note || '';
             const ctaLabel = benefits.cta || String(ctaTemplate || 'Select {name}').replace('{name}', tier.name);
             // The design gives every tier its own colour through a modifier
             // class keyed on the tier slug (`tier-card--ruby` is red, with
@@ -100,7 +105,10 @@ export default function MembershipBlock({ heading, blurb, footnoteText, skip, li
                   </div>
                 )}
                 <div className="tier-card__name">{tier.name}</div>
-                <div className="tier-card__price">{formatPrice(tier.price)}</div>
+                <div className="tier-card__price">
+                  {formatPrice(tier.price)}
+                  {priceSuffix ? <span className="tier-card__price-suffix">{priceSuffix}</span> : null}
+                </div>
                 {/* A photo card goes straight from the price to the benefits,
                     as the design does. These tiers repeat their first benefit
                     as the description, and the paragraph inherits the dark
@@ -112,6 +120,7 @@ export default function MembershipBlock({ heading, blurb, footnoteText, skip, li
                     {features.map((f, i) => <li key={i} dangerouslySetInnerHTML={{ __html: sanitizeHtml(f) }} />)}
                   </ul>
                 )}
+                {note ? <div className="tier-card__note">{note}</div> : null}
                 <a
                   href="#give"
                   className={cx('btn', featured ? 'btn--gold' : 'btn--outline-dark')}
@@ -148,8 +157,15 @@ function MembershipSettings() {
       </FieldGroup>
 
       <FieldGroup title="Tiers shown">
-        <NumberField label="Skip" value={props.skip} onChange={p('skip')} min={0} hint="Skip this many tiers from the start of the list (by sort order). Use this to split tiers across two Membership blocks." />
-        <NumberField label="Limit" value={props.limit} onChange={p('limit')} min={0} hint="Maximum tiers to show after skipping. 0 shows all remaining." />
+        <TextField
+          label="Show only these tiers (slugs)"
+          value={props.tierSlugs}
+          onChange={p('tierSlugs')}
+          placeholder="praying-planet-app"
+          hint="Comma-separated slugs, in the order to show. When this is set, Skip and Limit are ignored. Leave blank to use Skip and Limit. Pinned tiers are skipped by Skip and Limit."
+        />
+        <NumberField label="Skip" value={props.skip} onChange={p('skip')} min={0} hint="Skip this many tiers from the start of the list (by sort order), after pinned tiers are removed. Ignored when slugs are set." />
+        <NumberField label="Limit" value={props.limit} onChange={p('limit')} min={0} hint="Maximum tiers to show after skipping. 0 shows all remaining. Ignored when slugs are set." />
         <ToggleField label="Show the benefits list" value={props.showFeatures} onChange={p('showFeatures')} hint="Turn off for a simpler card with just the description sentence." />
         <TextField
           label="Button label"
@@ -176,6 +192,7 @@ MembershipBlock.craft = {
     blurb: '',
     skip: 0,
     limit: 0,
+    tierSlugs: '',
     showFeatures: true,
     ctaTemplate: 'Select {name}',
     footnoteText: '',
