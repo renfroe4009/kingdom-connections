@@ -5,12 +5,12 @@ import { fetchHomeOrgEnabled } from '../utils/homeOrgFlag.js';
 import { formatCentralTime } from '../utils/date.js';
 import { toast } from './Toast.jsx';
 import { sponsorImageSrc } from './SponsorCard.jsx';
-import { POST_TYPE_OPTIONS, postTypeLabel, PostLink } from './PostComposer.jsx';
+import { POST_TYPE_OPTIONS, postTypeLabel, postTypePlural, PostLink } from './PostComposer.jsx';
 
 const FILTERS = [
   { value: '', label: 'All' },
-  ...POST_TYPE_OPTIONS.map((item) => ({ value: item.value, label: `${item.label}s` })),
-  { value: 'prayer_request', label: 'Prayer requests' },
+  ...POST_TYPE_OPTIONS.map((item) => ({ value: item.value, label: postTypePlural(item.value) })),
+  { value: 'prayer_request', label: postTypePlural('prayer_request') },
 ];
 
 function commentStatusLabel(status) {
@@ -251,6 +251,33 @@ export default function MemberFeed({ readOnly = false }) {
       .catch((error) => setErr(parseApiError(error, 'Could not update Amen')));
   }
 
+  function setProgress(item, status) {
+    const next = item.progress === status ? (status === 'completed' ? 'started' : null) : status;
+    api.post(`/portal/posts/${item.id}/progress`, { status: next })
+      .then(({ data }) => {
+        setRows((prev) => prev.map((row) => (
+          row.id === item.id && row.type === 'class'
+            ? { ...row, progress: data.status, progress_completed_at: data.completed_at }
+            : row
+        )));
+        window.dispatchEvent(new CustomEvent('kc-learning-changed'));
+      })
+      .catch((error) => setErr(parseApiError(error, 'Could not update progress')));
+  }
+
+  function setRsvp(item, response) {
+    const next = item.rsvp === response ? null : response;
+    api.post(`/portal/posts/${item.id}/rsvp`, { response: next })
+      .then(({ data }) => {
+        setRows((prev) => prev.map((row) => (
+          row.id === item.id && row.type === 'event'
+            ? { ...row, rsvp: data.response, rsvp_counts: data.counts }
+            : row
+        )));
+      })
+      .catch((error) => setErr(parseApiError(error, 'Could not update RSVP')));
+  }
+
   function bumpComments(postId, delta) {
     setRows((prev) => prev.map((row) => (
       row.id === postId && row.item_kind !== 'prayer_request'
@@ -297,6 +324,58 @@ export default function MemberFeed({ readOnly = false }) {
               {image && <img className="kc-feed-card__image" src={image} alt="" />}
               {item.body && <p className="mb-2" style={{ whiteSpace: 'pre-wrap' }}>{item.body}</p>}
               <PostLink url={item.link_url} />
+              {item.type === 'event' && (
+                <div className="small mb-2">
+                  {item.event_past && <span className="badge bg-secondary me-2">Past</span>}
+                  {item.event_starts_at && <span>{formatCentralTime(item.event_starts_at)}</span>}
+                  {item.event_ends_at && <span> – {formatCentralTime(item.event_ends_at)}</span>}
+                  {item.event_location && <span> · {item.event_location}</span>}
+                  <div className="text-muted">
+                    Yes {item.rsvp_counts?.yes || 0} · Maybe {item.rsvp_counts?.maybe || 0} · No {item.rsvp_counts?.no || 0}
+                    {item.rsvp ? ` · You said ${item.rsvp}` : ''}
+                  </div>
+                  {item.event_past ? (
+                    <div className="text-muted">RSVP is closed.</div>
+                  ) : (
+                    <div className="btn-group mt-1">
+                      {['yes', 'maybe', 'no'].map((choice) => (
+                        <button
+                          key={choice}
+                          type="button"
+                          className={'btn btn-sm text-capitalize ' + (item.rsvp === choice ? 'btn-dark' : 'btn-light')}
+                          disabled={readOnly}
+                          onClick={() => setRsvp(item, choice)}
+                        >
+                          {choice}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+              {item.type === 'class' && (
+                <div className="d-flex flex-wrap gap-2 align-items-center mb-2">
+                  <button
+                    type="button"
+                    className={'btn btn-sm ' + (item.progress === 'started' ? 'btn-dark' : 'btn-light')}
+                    disabled={readOnly}
+                    onClick={() => setProgress(item, 'started')}
+                  >
+                    Started
+                  </button>
+                  <button
+                    type="button"
+                    className={'btn btn-sm ' + (item.progress === 'completed' ? 'btn-dark' : 'btn-light')}
+                    disabled={readOnly}
+                    onClick={() => setProgress(item, 'completed')}
+                  >
+                    Completed
+                  </button>
+                  {item.progress === 'completed' && item.progress_completed_at && (
+                    <span className="small text-muted">{formatCentralTime(item.progress_completed_at)}</span>
+                  )}
+                </div>
+              )}
               {!prayer && (
                 <div className="d-flex flex-wrap gap-2 mt-2">
                   <button

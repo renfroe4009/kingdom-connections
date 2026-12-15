@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import api from '../../api/client.js';
 import PageHeader from '../../components/PageHeader.jsx';
 import { parseApiError } from '../../utils/apiError.js';
@@ -8,9 +8,11 @@ import { toast } from '../../components/Toast.jsx';
 import { useAuth } from '../../auth/AuthContext.jsx';
 import PostComposer, { POST_TYPE_OPTIONS, postTypeLabel, PostLink } from '../../components/PostComposer.jsx';
 import ModerationQueue from '../../components/ModerationQueue.jsx';
+import EventAttendees from '../../components/EventAttendees.jsx';
 
 const TABS = [
   ['posts', 'Posts'],
+  ['learning', 'Learning'],
   ['comments', 'Comments'],
   ['prayers', 'Prayer requests'],
   ['queue', 'Queue'],
@@ -58,6 +60,57 @@ function KcCommentMode({ canWrite }) {
         <option value="auto">Auto-publish</option>
         <option value="approval">Needs approval</option>
       </select>
+    </div></div>
+  );
+}
+
+function activityText(row) {
+  if (row.type === 'class') return `Started ${row.started_count || 0} · Completed ${row.completed_count || 0}`;
+  if (row.type === 'event') {
+    const counts = row.rsvp_counts || {};
+    return `Yes ${counts.yes || 0} · Maybe ${counts.maybe || 0} · No ${counts.no || 0}`;
+  }
+  return '—';
+}
+
+function StaffLearning() {
+  const [page, setPage] = useState(1);
+  const [list, setList] = useState({ rows: [], total: 0, pageSize: 25 });
+  const [err, setErr] = useState('');
+  const [loading, setLoading] = useState(true);
+  const pages = Math.max(1, Math.ceil(Number(list.total || 0) / Number(list.pageSize || 25)));
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    api.get('/partners/learning', { params: { page, pageSize: 25 } })
+      .then(({ data }) => { if (!cancelled) setList(data); })
+      .catch((error) => { if (!cancelled) setErr(parseApiError(error, 'Could not load learning')); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [page]);
+
+  return (
+    <div className="card"><div className="card-body">
+      <p className="small text-muted">Completion counts across every organization and Kingdom Connections classes. Times stay on the member’s own learning page.</p>
+      {err && <div className="alert alert-danger py-2">{err}</div>}
+      <div className="table-responsive">
+        <table className="table align-middle mb-0">
+          <thead><tr><th>Class</th><th>Source</th><th className="text-end">Started</th><th className="text-end">Completed</th></tr></thead>
+          <tbody>
+            {(list.rows || []).map((row) => (
+              <tr key={row.id}>
+                <td>{row.title}</td>
+                <td>{row.source_name || '—'}</td>
+                <td className="text-end">{row.started_count}</td>
+                <td className="text-end">{row.completed_count}</td>
+              </tr>
+            ))}
+            {!loading && (list.rows || []).length === 0 && <tr><td colSpan="4"><div className="empty-state">No class posts.</div></td></tr>}
+          </tbody>
+        </table>
+      </div>
+      <Pager page={page} pages={pages} total={list.total} label="classes" onPage={setPage} />
     </div></div>
   );
 }
@@ -213,6 +266,7 @@ export default function FeedAdminPage() {
   const [list, setList] = useState({ rows: [], total: 0, pageSize: 25 });
   const [editing, setEditing] = useState(null);
   const [showCreate, setShowCreate] = useState(false);
+  const [attendeesFor, setAttendeesFor] = useState(null);
   const [err, setErr] = useState('');
   const [loading, setLoading] = useState(false);
 
@@ -331,11 +385,12 @@ export default function FeedAdminPage() {
               <div className="table-responsive">
                 <table className="table align-middle mb-0">
                   <thead>
-                    <tr><th>Title</th><th>Source</th><th>Type</th><th>When</th><th>Status</th><th></th></tr>
+                    <tr><th>Title</th><th>Source</th><th>Type</th><th>When</th><th>Status</th><th>Activity</th><th></th></tr>
                   </thead>
                   <tbody>
                     {(list.rows || []).map((row) => (
-                      <tr key={row.id}>
+                      <Fragment key={row.id}>
+                      <tr>
                         <td>
                           <div className="fw-semibold">{row.title}</div>
                           <PostLink url={row.link_url} />
@@ -347,22 +402,36 @@ export default function FeedAdminPage() {
                           {row.org_status === 'published' ? 'Published' : 'Unpublished'}
                           {row.kc_hidden ? ' · Hidden' : ''}
                         </td>
+                        <td className="small text-muted">{activityText(row)}</td>
                         <td className="text-end">
-                          {canWrite && (
-                            <div className="btn-group">
-                              {row.scope === 'global' && (
-                                <button type="button" className="btn btn-sm btn-light" onClick={() => { setShowCreate(false); setEditing(row); }}>Edit</button>
-                              )}
+                          <div className="btn-group">
+                            {row.type === 'event' && (
+                              <button type="button" className="btn btn-sm btn-light" onClick={() => setAttendeesFor(attendeesFor === row.id ? null : row.id)}>
+                                Attendees
+                              </button>
+                            )}
+                            {canWrite && row.scope === 'global' && (
+                              <button type="button" className="btn btn-sm btn-light" onClick={() => { setShowCreate(false); setEditing(row); }}>Edit</button>
+                            )}
+                            {canWrite && (
                               <button type="button" className="btn btn-sm btn-light" onClick={() => setHidden(row, !row.kc_hidden)}>
                                 {row.kc_hidden ? 'Unhide' : 'Hide'}
                               </button>
-                            </div>
-                          )}
+                            )}
+                          </div>
                         </td>
                       </tr>
+                      {row.type === 'event' && attendeesFor === row.id && (
+                        <tr>
+                          <td colSpan="7">
+                            <EventAttendees path={`/partners/posts/${row.id}/rsvps`} />
+                          </td>
+                        </tr>
+                      )}
+                      </Fragment>
                     ))}
                     {!loading && (list.rows || []).length === 0 && (
-                      <tr><td colSpan="6"><div className="empty-state">No posts match.</div></td></tr>
+                      <tr><td colSpan="7"><div className="empty-state">No posts match.</div></td></tr>
                     )}
                   </tbody>
                 </table>
@@ -372,6 +441,7 @@ export default function FeedAdminPage() {
           </div>
         </div>
       )}
+      {tab === 'learning' && <StaffLearning />}
       {tab === 'comments' && <StaffComments canWrite={canWrite} />}
       {tab === 'prayers' && <StaffPrayers canWrite={canWrite} />}
       {tab === 'queue' && <ModerationQueue queuePath="/partners/queue" readOnly={!canWrite} />}

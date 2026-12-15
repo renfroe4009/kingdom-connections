@@ -11,7 +11,9 @@
 
 const { db } = require('../db');
 
-const POST_TYPES = ['prayer', 'class', 'announcement'];
+const POST_TYPES = ['prayer', 'class', 'announcement', 'event'];
+const CENTRAL_TIME_ZONE = 'America/Chicago';
+const LOCATION_MAX = 255;
 const ORG_STATUSES = ['published', 'unpublished'];
 const IMAGE_MIMES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 const IMAGE_MAX_BYTES = 8 * 1024 * 1024;
@@ -69,6 +71,91 @@ function toIsoUtc(value) {
   return Number.isNaN(dated.getTime()) ? text : dated.toISOString();
 }
 
+function timeZoneOffsetMs(timeZone, date) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  }).formatToParts(date);
+  const map = {};
+  for (const part of parts) {
+    if (part.type !== 'literal') map[part.type] = part.value;
+  }
+  let hour = Number(map.hour);
+  if (hour === 24) hour = 0;
+  const asUtc = Date.UTC(Number(map.year), Number(map.month) - 1, Number(map.day), hour, Number(map.minute), Number(map.second));
+  return asUtc - date.getTime();
+}
+
+// A wall clock with no zone is America/Chicago. ISO strings that already
+// carry Z or an offset are instants and are returned unchanged.
+function centralWallToUtc(value) {
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value;
+  const text = String(value == null ? '' : value).trim();
+  if (!text) return null;
+  if (/[zZ]$|[+-]\d{2}:\d{2}$/.test(text)) {
+    const dated = new Date(text);
+    return Number.isNaN(dated.getTime()) ? null : dated;
+  }
+  const match = text.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/);
+  if (!match) return null;
+  const utcGuess = new Date(`${match[1]}T${match[2]}:${match[3]}:${match[4] || '00'}Z`);
+  if (Number.isNaN(utcGuess.getTime())) return null;
+  const offset = timeZoneOffsetMs(CENTRAL_TIME_ZONE, utcGuess);
+  let utc = new Date(utcGuess.getTime() - offset);
+  const offset2 = timeZoneOffsetMs(CENTRAL_TIME_ZONE, utc);
+  if (offset2 !== offset) utc = new Date(utcGuess.getTime() - offset2);
+  return Number.isNaN(utc.getTime()) ? null : utc;
+}
+
+function mysqlUtc(value) {
+  if (value == null || value === '') return null;
+  if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) return null;
+    return value.toISOString().slice(0, 19).replace('T', ' ');
+  }
+  const iso = toIsoUtc(value);
+  const dated = new Date(iso);
+  if (Number.isNaN(dated.getTime())) return null;
+  return dated.toISOString().slice(0, 19).replace('T', ' ');
+}
+
+function readCentralDateTime(value, label, { required = false } = {}) {
+  if (value == null || String(value).trim() === '') {
+    if (required) throw httpError(400, `${label} is required.`);
+    return null;
+  }
+  const dated = centralWallToUtc(value);
+  if (!dated) throw httpError(400, `${label} must be a Central Time date and time.`);
+  return dated;
+}
+
+function eventEndInstant(row) {
+  const raw = row?.event_ends_at || row?.event_starts_at;
+  if (!raw) return null;
+  const dated = new Date(toIsoUtc(raw));
+  return Number.isNaN(dated.getTime()) ? null : dated;
+}
+
+function isEventPast(row, now = new Date()) {
+  const end = eventEndInstant(row);
+  if (!end) return false;
+  return end.getTime() <= now.getTime();
+}
+
+function sanitizeLocation(value) {
+  if (value == null || String(value).trim() === '') return null;
+  const text = String(value).replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
+  if (!text) return null;
+  if (text.length > LOCATION_MAX) throw httpError(400, `Location must be ${LOCATION_MAX} characters or fewer.`);
+  return text;
+}
+
 function itemKind(row) {
   if (!row) return 'post';
   if (row.item_kind === 'prayer_request' || row.post_type === 'prayer_request') return 'prayer_request';
@@ -108,7 +195,7 @@ function readCursor(raw) {
 function readPostType(raw) {
   if (raw == null || raw === '') return null;
   const type = String(raw);
-  if (!POST_TYPES.includes(type)) throw httpError(400, 'Type must be prayer, class, or announcement.');
+  if (!POST_TYPES.includes(type)) throw httpError(400, 'Type must be prayer, class, announcement, or event.');
   return type;
 }
 
@@ -201,7 +288,9 @@ function rowVisible(row, audience) {
   if (!isPublished(row) || isHidden(row)) return false;
   if (row.scope === 'global' || row.organization_id == null) return row.scope === 'global';
   const orgId = Number(row.organization_id);
-  if (audience.homeOrgId && orgId === audience.homeOrgId) return true;
+  const home = !!(audience.homeOrgId && orgId === audience.homeOrgId);
+  if (row.post_type === 'class' && Number(row.members_only) === 1) return home;
+  if (home) return true;
   if (!audience.followOrgIds.includes(orgId)) return false;
   if (row.is_public != null && Number(row.is_public) !== 1) return false;
   if (row.partner_status && row.partner_status !== 'active') return false;
@@ -252,11 +341,28 @@ function shapeFeedItem(row) {
   item.amen_count = Number(row.amen_count || 0);
   item.amened = !!row.amened;
   item.comment_count = Number(row.comment_count || 0);
+  if (row.post_type === 'class') {
+    item.members_only = Number(row.members_only) === 1;
+    item.progress = row.progress_status || null;
+    item.progress_completed_at = toIsoUtc(row.progress_completed_at);
+  }
+  if (row.post_type === 'event') {
+    item.event_starts_at = toIsoUtc(row.event_starts_at);
+    item.event_ends_at = toIsoUtc(row.event_ends_at);
+    item.event_location = row.event_location || null;
+    item.event_past = isEventPast(row);
+    item.rsvp = row.rsvp_response || null;
+    item.rsvp_counts = {
+      yes: Number(row.rsvp_yes || 0),
+      maybe: Number(row.rsvp_maybe || 0),
+      no: Number(row.rsvp_no || 0),
+    };
+  }
   return item;
 }
 
 function shapeManagedPost(row) {
-  return {
+  const shaped = {
     ...shapeFeedItem(row),
     org_status: row.org_status,
     kc_hidden: isHidden(row),
@@ -266,6 +372,11 @@ function shapeManagedPost(row) {
     moderation_status: row.moderation_status || null,
     moderation_note: row.moderation_note || null,
   };
+  if (row.post_type === 'class') {
+    shaped.started_count = Number(row.started_count || 0);
+    shaped.completed_count = Number(row.completed_count || 0);
+  }
+  return shaped;
 }
 
 function composeFeed(rows, audience, { type = null, cursor = null, limit = FEED_DEFAULT } = {}) {
@@ -311,7 +422,8 @@ function publicFollowRow(row) {
 }
 
 const POST_COLUMNS = `p.id, p.organization_id, p.scope, p.post_type, p.title, p.body,
-  p.image_url, p.link_url, p.org_status, p.kc_hidden, p.moderation_status, p.moderation_note,
+  p.image_url, p.link_url, p.event_starts_at, p.event_ends_at, p.event_location, p.members_only,
+  p.org_status, p.kc_hidden, p.moderation_status, p.moderation_note,
   p.published_at, p.created_by, p.created_at,
   o.name AS organization_name, pp.logo_url, pp.is_public, pp.status AS partner_status`;
 
@@ -431,6 +543,8 @@ async function listMemberFeed({ userId, type, cursor, limit }) {
   const page = composeFeed(groups.flat().concat(prayerRows), audience, { type: kind, cursor: decoded, limit: size });
   const interactions = require('./orgInteractions');
   await interactions.attachFeedCounts(page.rows, userId);
+  const learning = require('./orgLearning');
+  await learning.attachMemberFeed(page.rows, userId);
   return {
     rows: page.rows,
     next_cursor: page.next_cursor,
@@ -458,6 +572,19 @@ function normalizePostInput(body, { partial = false } = {}) {
   if (!partial || Object.prototype.hasOwnProperty.call(body, 'title')) next.title = sanitizeTitle(body.title);
   if (!partial || Object.prototype.hasOwnProperty.call(body, 'body')) next.body = sanitizeBody(body.body);
   if (!partial || Object.prototype.hasOwnProperty.call(body, 'link_url')) next.link_url = cleanPostLink(body.link_url);
+  const hasEvent = ['event_starts_at', 'event_ends_at', 'event_location'].some((key) => Object.prototype.hasOwnProperty.call(body, key));
+  if (hasEvent || next.post_type === 'event') {
+    const starts = readCentralDateTime(body.event_starts_at, 'Event start', { required: next.post_type === 'event' });
+    const ends = readCentralDateTime(body.event_ends_at, 'Event end');
+    if (starts && ends && ends.getTime() <= starts.getTime()) {
+      throw httpError(400, 'Event end must be after the start.');
+    }
+    next.event_starts_at = starts;
+    next.event_ends_at = ends;
+    next.event_location = sanitizeLocation(body.event_location);
+  }
+  if (next.post_type && next.post_type !== 'class') next.members_only = false;
+  else if (Object.prototype.hasOwnProperty.call(body, 'members_only')) next.members_only = !!body.members_only;
   if (Object.prototype.hasOwnProperty.call(body, 'org_status')) {
     if (!ORG_STATUSES.includes(body.org_status)) throw httpError(400, 'Status must be published or unpublished.');
     next.org_status = body.org_status;
@@ -465,12 +592,27 @@ function normalizePostInput(body, { partial = false } = {}) {
   return next;
 }
 
+function eventColumns(postType, input, scope) {
+  const isEvent = postType === 'event';
+  return {
+    eventStartsAt: isEvent ? mysqlUtc(input.event_starts_at) : null,
+    eventEndsAt: isEvent ? mysqlUtc(input.event_ends_at) : null,
+    eventLocation: isEvent ? (input.event_location || null) : null,
+    membersOnly: postType === 'class' && scope === 'org' && input.members_only ? 1 : 0,
+  };
+}
+
 async function insertPost({ scope, organizationId, input, imageUrl, userId, moderationStatus = null }) {
+  const event = eventColumns(input.post_type, input, scope);
   const [result] = await db.query(
     `INSERT /* org-post-insert */ INTO org_posts
-       (organization_id, scope, post_type, title, body, image_url, link_url, org_status, kc_hidden, moderation_status, published_at, created_by)
+       (organization_id, scope, post_type, title, body, image_url, link_url,
+        event_starts_at, event_ends_at, event_location, members_only,
+        org_status, kc_hidden, moderation_status, published_at, created_by)
      VALUES
-       (:organizationId, :scope, :postType, :title, :body, :imageUrl, :linkUrl, 'published', 0, :moderationStatus, NOW(), :userId)`,
+       (:organizationId, :scope, :postType, :title, :body, :imageUrl, :linkUrl,
+        :eventStartsAt, :eventEndsAt, :eventLocation, :membersOnly,
+        'published', 0, :moderationStatus, NOW(), :userId)`,
     {
       organizationId: organizationId || null,
       scope,
@@ -479,6 +621,10 @@ async function insertPost({ scope, organizationId, input, imageUrl, userId, mode
       body: input.body,
       imageUrl: imageUrl || null,
       linkUrl: input.link_url || null,
+      eventStartsAt: event.eventStartsAt,
+      eventEndsAt: event.eventEndsAt,
+      eventLocation: event.eventLocation,
+      membersOnly: event.membersOnly,
       moderationStatus: moderationStatus || null,
       userId,
     }
@@ -521,8 +667,11 @@ async function listOrgPosts(organizationId, query) {
     params
   );
   const own = (rows || []).filter((row) => Number(row.organization_id) === Number(organizationId));
+  const shaped = own.map(shapeManagedPost);
+  const learning = require('./orgLearning');
+  await learning.attachManagedCounts(shaped, { homeOrgId: Number(organizationId) });
   return {
-    rows: own.map(shapeManagedPost),
+    rows: shaped,
     page,
     pageSize,
     total: Number(total || 0),
@@ -538,6 +687,8 @@ async function updateOrgPost(organizationId, postId, input, imageUrl, imageProvi
     throw httpError(403, 'You can edit only your own posts.');
   }
   const orgStatus = input.org_status || existing.org_status;
+  const postType = input.post_type || existing.post_type;
+  const stored = storedEventFields(postType, input, existing, 'org');
   let moderationStatus = existing.moderation_status || null;
   const wasLive = existing.org_status === 'published' && !existing.moderation_status;
   if (actor && actor.role === 'viewer' && !wasLive && orgStatus === 'published') {
@@ -554,16 +705,24 @@ async function updateOrgPost(organizationId, postId, input, imageUrl, imageProvi
             body = :body,
             link_url = :linkUrl,
             image_url = :imageUrl,
+            event_starts_at = :eventStartsAt,
+            event_ends_at = :eventEndsAt,
+            event_location = :eventLocation,
+            members_only = :membersOnly,
             org_status = :orgStatus,
             moderation_status = :moderationStatus,
             published_at = CASE WHEN :republish = 1 THEN NOW() ELSE published_at END
       WHERE id = :id AND organization_id = :orgId AND scope = 'org'`,
     {
-      postType: input.post_type || existing.post_type,
+      postType,
       title: input.title || existing.title,
       body: input.body || existing.body,
       linkUrl: Object.prototype.hasOwnProperty.call(input, 'link_url') ? input.link_url : existing.link_url,
       imageUrl: imageProvided ? imageUrl : existing.image_url,
+      eventStartsAt: stored.eventStartsAt,
+      eventEndsAt: stored.eventEndsAt,
+      eventLocation: stored.eventLocation,
+      membersOnly: stored.membersOnly,
       orgStatus,
       moderationStatus,
       republish,
@@ -608,30 +767,62 @@ async function listStaffPosts(query) {
       LIMIT ${pageSize} OFFSET ${offset}`,
     params
   );
-  return { rows: (rows || []).map(shapeManagedPost), page, pageSize, total: Number(total || 0) };
+  const shaped = (rows || []).map(shapeManagedPost);
+  const learning = require('./orgLearning');
+  await learning.attachManagedCounts(shaped);
+  return { rows: shaped, page, pageSize, total: Number(total || 0) };
+}
+
+function storedEventFields(postType, input, existing, scope) {
+  let eventStartsAt = existing.event_starts_at || null;
+  let eventEndsAt = existing.event_ends_at || null;
+  let eventLocation = existing.event_location || null;
+  if (postType !== 'event') {
+    eventStartsAt = null;
+    eventEndsAt = null;
+    eventLocation = null;
+  } else if (Object.prototype.hasOwnProperty.call(input, 'event_starts_at')) {
+    eventStartsAt = mysqlUtc(input.event_starts_at);
+    eventEndsAt = mysqlUtc(input.event_ends_at);
+    eventLocation = input.event_location || null;
+  }
+  let membersOnly = Number(existing.members_only) === 1 ? 1 : 0;
+  if (postType !== 'class' || scope !== 'org') membersOnly = 0;
+  else if (Object.prototype.hasOwnProperty.call(input, 'members_only')) membersOnly = input.members_only ? 1 : 0;
+  return { eventStartsAt, eventEndsAt, eventLocation, membersOnly };
 }
 
 async function updateGlobalPost(postId, input, imageUrl, imageProvided) {
   const existing = await loadPost(postId);
   if (!existing || existing.scope !== 'global') throw httpError(404, 'Global post not found');
   const orgStatus = input.org_status || existing.org_status;
+  const postType = input.post_type || existing.post_type;
+  const stored = storedEventFields(postType, input, existing, 'global');
   const republish = existing.org_status !== 'published' && orgStatus === 'published';
   await db.query(
-    `UPDATE org_posts
+    `UPDATE /* org-post-global-update */ org_posts
         SET post_type = :postType,
             title = :title,
             body = :body,
             link_url = :linkUrl,
             image_url = :imageUrl,
+            event_starts_at = :eventStartsAt,
+            event_ends_at = :eventEndsAt,
+            event_location = :eventLocation,
+            members_only = :membersOnly,
             org_status = :orgStatus,
             published_at = CASE WHEN :republish = 1 THEN NOW() ELSE published_at END
       WHERE id = :id AND scope = 'global'`,
     {
-      postType: input.post_type || existing.post_type,
+      postType,
       title: input.title || existing.title,
       body: input.body || existing.body,
       linkUrl: Object.prototype.hasOwnProperty.call(input, 'link_url') ? input.link_url : existing.link_url,
       imageUrl: imageProvided ? imageUrl : existing.image_url,
+      eventStartsAt: stored.eventStartsAt,
+      eventEndsAt: stored.eventEndsAt,
+      eventLocation: stored.eventLocation,
+      membersOnly: stored.membersOnly,
       orgStatus,
       republish: republish ? 1 : 0,
       id: Number(postId),
@@ -751,6 +942,9 @@ module.exports = {
   canCreatePosts,
   feedLimit,
   toIsoUtc,
+  mysqlUtc,
+  centralWallToUtc,
+  isEventPast,
   stamp,
   encodeCursor,
   decodeCursor,

@@ -2,7 +2,7 @@
 
 There is one customer portal (`/portal`). Kingdom Partner tools are an extra **Organization** section on that portal. They are not a second login. Staff keep the admin app (`/admin`). `feature.home_org` off hides the new screens and returns 404 from the new write and report endpoints.
 
-Phase A (member feed and follow) is built. Phases B and C, and the Submit-to-KC queue, are not. The Learning section is a stop-and-report: do not rewrite the vendored LMS to be per-org. See `docs/LEARNING-REPORT.md`.
+Phase A (member feed and follow), Phase B (amens, comments, prayer requests, moderation), and Phase C (class progress, badges, and event RSVPs) are built. The Report button, in-dashboard notifications, and the Submit-to-KC queue are not. Do not rewrite the vendored LMS to be per-org. See `docs/LEARNING-REPORT.md`.
 
 Two different organization links exist on a contact:
 
@@ -144,7 +144,7 @@ Phases named by the owner: (A) feed and follow, (B) interactions, including thos
 
 ## Phased plan
 
-Phase A and Phase B are built. Do not build phase C, the report button, in-dashboard notifications, or the Submit-to-KC library queue until those open questions are answered, and do not build org-scoped LMS classes until the host-gate choice in the Learning section is accepted. A feed card of type `class` is a post with an optional link. It is not an LMS course.
+Phase A, Phase B, and Phase C are built. Do not build the report button, in-dashboard notifications, or the Submit-to-KC library queue, and do not build org-scoped LMS classes until the host-gate choice in the Learning section is accepted. A feed card of type `class` is a post with an optional link. It is not an LMS course. Phase C can hide that post from followers (`members_only`). It does not enroll anyone.
 
 Scale for all of it: hundreds of orgs and tens of thousands of members. Lists are paged on the server, the same way org member lists already are. Feeds use a cursor, the same idea as `GET /api/portal/org/activity` (`id` descending, limit capped), but ordered by `published_at` then `id` so a new post cannot be skipped or repeated. Do not use OFFSET on the feed. Do not write one feed row per member. Do not put Amen clicks in `activities`.
 
@@ -259,37 +259,43 @@ Role effects:
 
 ### Phase C — Learning progress and RSVPs
 
-Reuse, do not copy:
+Built. Migration `006_org_feed_learning` (additive, idempotent, no drops). A class on the feed is still a post. Progress is `org_post_progress` (`started` or `completed`), not an LMS enrollment and not `lms_lesson_progress`. Badges are the fixed list in `server/src/services/orgLearning.js`, stored in `org_learning_badges`. There is no badge editor. An event is a post of type `event` (start, optional end, location, optional link). The screen takes and shows America/Chicago. The database stores UTC. RSVP is `org_post_rsvps` (`yes`, `maybe`, `no`). It is not `event_registrations`, and it does not send email or SMS. Progress and RSVP are not activity rows. View-as can read and cannot write.
 
-- Progress and completion already live in `lms_lesson_progress`, quiz attempts, `lms_lesson_submissions`, and `lms_certificates`. The learner reads them at `/api/portal/lms` (`/portal/learning`). The module already emits `lesson.completed` and `course.completed` into the automation notifier. A feed badge reads the certificate row. It does not create a second progress table.
-- Events already live in `events`, `event_ticket_types`, `event_registrations` (`registered`, `cancelled`, `waitlisted`), and `event_tickets`. The portal page is `/portal/events` via `GET /api/portal/event-registrations`. `events` has no `organization_id`. RSVP in this phase is that registration, shown from the feed when the item points at an existing event. Free and paid registration stay the flows in `server/src/routes/events.js`.
+A member who can see a class marks Started or Completed, and can step back or clear. Completing awards each badge once: “First class completed”, “5 classes completed” (five distinct completed class posts), and “Completed a &lt;Org&gt; class” when that post’s scope is the org. A Kingdom Connections class counts toward the first and the five, and does not get an org badge. Badges stay if the member steps back or clears. LMS course percent stays on `/portal/learning` from `GET /api/portal/lms/courses`. The feed does not call `myCourses()`, because that opens a second MySQL pool. See `docs/LEARNING-REPORT.md`.
 
-New:
+A class post may be marked Home Org members only (`members_only`, default off). Followers then do not see it. Home Org members still do. That is the only org-only learning check that shipped. The LMS host-gate (one cohort per Home Org) was not built.
 
-- Feed cards that point at a course the member is entitled to, or at a certificate they earned, with the source label of KC or the credited org. Completing a course can write an in-dashboard notification (phase B’s table) and a feed line. Followers do not become cohort members and do not see another org’s lessons.
-- An RSVP control on an event card that creates or reuses an `event_registrations` row. No new events module and no org-owned events in this phase.
+Org admins, and viewers because Reporting is already visible to a linked portal user, open Organization → Reporting → Learning. Counts and the paged list (name, class, status, Central time) are Home Org members of that org. Followers are not included. Organization → Posts lists attendees for an event. A Home Org member shows name, email, and phone, as on the member list. A follower who RSVPs shows name only.
+
+KC staff see completion counts on Posts → Learning (every org, and Kingdom Connections classes) and RSVP counts on the posts table. The attendee list for any event is name, RSVP, and time.
+
+An event is past when its end, or its start if there is no end, is at or before now. The card says Past and RSVP returns 400. Creating a past event is allowed.
+
+Indexes: progress unique `(user_id, post_id)` and `(post_id, status)`; badges unique `(user_id, badge_key)`; RSVPs unique `(post_id, user_id)` and `(post_id, response)`. A feed page loads progress and RSVP counts in grouped queries, the same way amens are counted.
 
 Role effects:
 
 | Role | Effect |
 | --- | --- |
-| KC staff | Unchanged Learning console (`/api/lms`). Hiding a course card uses the same hide as other feed items. Certificates remain the completion record. |
-| Org admin | Sees their members’ progress only if the class host-gate exists and the course is scoped to their org. They do not see followers’ learning, because followers are not enrolled. No new event admin. |
-| Org viewer | Read-only where the admin can see progress. |
-| Member | Progress and badges for courses they are entitled to. RSVP writes their own registration. |
-| Donor-only | KC courses they are already entitled to, and RSVP on events they can already register for. Follow does not enroll them. |
+| KC staff | Publish global events and classes. Learning counts every completion. Attendee list is name, RSVP, and time. |
+| Org admin | Post events and classes, including members-only classes. Read Learning and the attendee list described above. |
+| Org viewer | Same read of Reporting and attendees. Can submit an event or class under the existing viewer-post setting. |
+| Member | Progress, badges, and RSVP on items in their feed. My learning on the dashboard and on Learning. |
+| Donor-only | The same on Kingdom Connections posts and on orgs they follow. No org report. Follow does not enroll them in an LMS course. |
+
+Not in this phase: the Report button, in-dashboard notifications, the Submit-to-KC library queue, email or SMS, and the LMS host-gate.
 
 ## Open questions
 
 1. Followed orgs on the feed. Decided for Phase A: followed public orgs’ published posts are on the same feed, with a source label. Follow still gives no credit and no data access.
 2. Kingdom Direct and donor-only. Null `home_org_id` means no sponsor posts. This plan still lets that person follow public orgs and see KC global items. Confirm.
-3. Classes. Accept the host-side scope (side table, one cohort per Home Org, portal checks before the existing LMS calls), or leave classes out until a separate LMS project? The vendored module stays as it is either way.
+3. Classes. Accept the host-side scope (side table, one cohort per Home Org, portal checks before the existing LMS calls), or leave classes out until a separate LMS project? The vendored module stays as it is either way. Phase C did not build that gate. It added `members_only` on a class post so followers do not see that post. LMS enrollment is unchanged.
 4. Org viewers. Decided in Phase B. A viewer-role org user can submit posts. The default is auto-publish. The org can switch that to needs approval. They cannot edit another person’s post, open the queue, or change settings. A designated card editor with no role row is still an org admin. An explicit viewer stays a viewer.
 5. Video. Phase A stores a video or course link on the post. Images are JPEG, PNG, WEBP, or GIF, 8 MB, magic-byte checked, and must already be a `media_files` URL. PDF is not accepted on these posts. Org authors do not get the LMS 1 GB video upload. A later phase can reopen PDF if the owner wants it.
 6. Prayer-request audience. Decided in Phase B. Org only is visible to org admins of the member’s Home Org, not to other members and not to followers. Share to the org feed shows it to Home Org members after moderation. It does not go to followers or the KC library. KC staff can still see and hide it.
 7. Who sees Amens and comments. Decided in Phase B. A member can Amen a post they can see, and can read published comments on that post (display name, text, and time). A followed org moderates comments on its posts and receives the display name and the text only. Email, phone, and contact or user ids are not sent to that org.
-8. RSVP. This plan reuses ticket registration on existing KC events. There is no second RSVP flag, and orgs do not create events in these phases. Confirm.
-9. Badges. This plan treats a completion badge as the existing certificate (issued at 100%), not a new badge catalog. Confirm.
+8. RSVP. Decided in Phase C. Post type `event` stores the start and optional end in UTC (entered in Central Time), a location, and an optional link. Members RSVP yes, maybe, or no on `org_post_rsvps`. This is not ticket registration. Orgs and Kingdom Connections can create these events. No email or SMS.
+9. Badges. Decided in Phase C. Completing a class post awards fixed badges in code: first class, five classes, and one per organization. They are not LMS certificates, and there is no badge editor. They stay if the member steps back.
 10. Which actions write an in-dashboard notification. Proposed: comment or Amen on your post, your prayer or viewer post approved or rejected, your library submission approved or rejected, your item hidden by KC, course completed. No email or SMS. Confirm the list.
 11. Hide and unpublish. Org unpublish is the org’s switch. KC hide is separate and wins on the member feed. Each actor can reverse their own action. Both are logged. Confirm, including whether a KC edit-before-approve changes the org’s original post (this plan leaves the org post as the org wrote it and edits the global copy only).
 12. “Credited to the org” is the source label (org name and logo) on the KC library item. It is not the 10% share or the $2 credit. Confirm.

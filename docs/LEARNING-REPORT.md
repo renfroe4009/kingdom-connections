@@ -63,4 +63,14 @@ What that costs: the side table and its migration, a job or write-path that keep
 - The 1 GB video upload and the certificate issuer are staff/host behavior. Giving them to org admins without a size and quota check is a storage and cost risk.
 - Vendor upgrades assume the package schema. A column added inside `server/vendor/kcc-lms` will fight the next pin. The side table will not.
 
-**Answer:** org-scoped classes can reuse the current LMS without rewriting the vendor, by one cohort per Home Org plus a host gate in front of the existing calls. That gate is a real project (side table, seat sync, org authoring routes, catalogue filter). It is not a setting, and it is not Phase A. Until it is accepted and built, org “classes” on the feed stay links.
+**Answer:** org-scoped classes can reuse the current LMS without rewriting the vendor, by one cohort per Home Org plus a host gate in front of the existing calls. That gate is a real project (side table, seat sync, org authoring routes, catalogue filter). It is not a setting, and it is not Phase A. Until it is accepted and built, an LMS course is not limited to one org.
+
+## What Phase C did
+
+Phase C did not change `server/vendor/kcc-lms` and did not add the host-gate.
+
+The small check that shipped is `org_posts.members_only` on a class post (default 0). When it is 1 and the post belongs to an org, the member feed shows that class to Home Org members only. Followers do not see it and cannot mark progress on it. Kingdom Connections classes ignore the flag. It does not touch cohorts, seats, or the catalogue.
+
+LMS course progress is still read only by the existing learner routes. `GET /api/portal/lms/courses` (what `/portal/learning` already lists) is the enrolled-course view, including percent complete. The feed and My learning do not call `myCourses()`. That function, through `server/src/lms/runtime.js`, boots a second MySQL pool. A class post is not an enrollment, so its Started / Completed state lives in `org_post_progress` instead.
+
+Doing the real org-only LMS check would still take the six steps above: a host side table, one cohort per Home Org, seat sync when Home Org changes, portal routes that check the side table before the existing LMS calls, a catalogue filter so an org course is not offered to every member, and org authoring that is not the staff `/api/lms` admin role. None of that is in 2.9.5.

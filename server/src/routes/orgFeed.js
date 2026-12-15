@@ -16,6 +16,7 @@ const storage = require('../services/storage');
 const { validateUploadedFile } = require('../services/uploadValidation');
 const feed = require('../services/orgFeed');
 const interactions = require('../services/orgInteractions');
+const learning = require('../services/orgLearning');
 
 const portalRouter = express.Router();
 const staffRouter = express.Router();
@@ -26,11 +27,15 @@ const upload = multer({
 });
 
 const postFields = {
-  type: z.enum(['prayer', 'class', 'announcement']),
+  type: z.enum(['prayer', 'class', 'announcement', 'event']),
   title: z.string().max(400),
   body: z.string().max(20000),
   link_url: z.string().max(500).nullable().optional(),
   image_url: z.string().max(500).nullable().optional(),
+  event_starts_at: z.string().max(40).nullable().optional(),
+  event_ends_at: z.string().max(40).nullable().optional(),
+  event_location: z.string().max(300).nullable().optional(),
+  members_only: z.boolean().optional(),
 };
 
 const createSchema = z.object(postFields).strict();
@@ -44,6 +49,8 @@ const editSchema = z.object({
 const hideSchema = z.object({ hidden: z.boolean() }).strict();
 const followSchema = z.object({ slug: z.string().min(1).max(80) }).strict();
 const amenSchema = z.object({ amened: z.boolean().optional() }).strict();
+const progressSchema = z.object({ status: z.enum(['started', 'completed']).nullable() }).strict();
+const rsvpSchema = z.object({ response: z.enum(['yes', 'maybe', 'no']).nullable() }).strict();
 const commentSchema = z.object({ body: z.string().max(5000) }).strict();
 const prayerSchema = z.object({
   body: z.string().max(10000),
@@ -268,6 +275,43 @@ portalRouter.patch('/org/posts/:id', requireAuth, requirePortalUser, requireRead
   } catch (err) { next(err); }
 });
 
+portalRouter.get('/learning', requireAuth, requirePortalUser, requireReady, async (req, res, next) => {
+  try {
+    res.json(await learning.listMine(req.user.id));
+  } catch (err) { next(err); }
+});
+
+portalRouter.post('/posts/:id/progress', requireAuth, requirePortalUser, requireReady, async (req, res, next) => {
+  try {
+    const body = progressSchema.parse(req.body || {});
+    res.json(await learning.setProgress({ userId: req.user.id, postId: req.params.id, status: body.status }));
+  } catch (err) { next(err); }
+});
+
+portalRouter.post('/posts/:id/rsvp', requireAuth, requirePortalUser, requireReady, async (req, res, next) => {
+  try {
+    const body = rsvpSchema.parse(req.body || {});
+    res.json(await learning.setRsvp({ userId: req.user.id, postId: req.params.id, response: body.response }));
+  } catch (err) { next(err); }
+});
+
+portalRouter.get('/org/learning', requireAuth, requirePortalUser, requireReady, requireOrg, async (req, res, next) => {
+  try {
+    res.json(await learning.orgReport(req.orgAccess.organizationId, req.query));
+  } catch (err) { next(err); }
+});
+
+portalRouter.get('/org/posts/:id/rsvps', requireAuth, requirePortalUser, requireReady, requireOrg, async (req, res, next) => {
+  try {
+    res.json(await learning.listAttendees({
+      postId: req.params.id,
+      organizationId: req.orgAccess.organizationId,
+      staff: false,
+      query: req.query,
+    }));
+  } catch (err) { next(err); }
+});
+
 portalRouter.post('/posts/:id/amen', requireAuth, requirePortalUser, requireReady, async (req, res, next) => {
   try {
     const body = amenSchema.parse(req.body || {});
@@ -388,6 +432,22 @@ portalRouter.post('/org/queue/:kind/:id/approve', requireAuth, requirePortalUser
 
 portalRouter.post('/org/queue/:kind/:id/reject', requireAuth, requirePortalUser, requireReady, requireOrg, requireOrgAdmin, (req, res, next) => {
   reviewOrgQueue(req, res, next, 'reject');
+});
+
+staffRouter.get('/learning', requireAuth, requirePermission('partners.read'), requireReady, async (req, res, next) => {
+  try {
+    res.json(await learning.staffReport(req.query));
+  } catch (err) { next(err); }
+});
+
+staffRouter.get('/posts/:id/rsvps', requireAuth, requirePermission('partners.read'), requireReady, async (req, res, next) => {
+  try {
+    res.json(await learning.listAttendees({
+      postId: req.params.id,
+      staff: true,
+      query: req.query,
+    }));
+  } catch (err) { next(err); }
 });
 
 staffRouter.get('/posts', requireAuth, requirePermission('partners.read'), requireReady, async (req, res, next) => {

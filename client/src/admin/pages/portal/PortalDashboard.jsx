@@ -4,6 +4,7 @@ import api from '../../../api/client.js';
 import { wontRenew } from '../../../utils/membershipTerms.js';
 import { formatDateOnly } from '../../../utils/date.js';
 import MemberFeed from '../../../components/MemberFeed.jsx';
+import MyLearning from '../../../components/MyLearning.jsx';
 import { SponsorFollowPanel } from '../../../components/SponsorFollows.jsx';
 import { fetchHomeOrgEnabled } from '../../../utils/homeOrgFlag.js';
 import { useAuth } from '../../../auth/AuthContext.jsx';
@@ -50,6 +51,7 @@ export default function PortalDashboard() {
       <p className="text-muted">Here's a snapshot of your giving and membership.</p>
 
       {homeOrgOn && <MemberFeed readOnly={!!impersonating?.portal_view_as} />}
+      {homeOrgOn && <MyLearning variant="card" />}
       {homeOrgOn && <SponsorFollowPanel active={homeOrgOn} />}
 
       {sponsor && (

@@ -1,18 +1,32 @@
 import { useState } from 'react';
 import api from '../api/client.js';
 import { parseApiError } from '../utils/apiError.js';
+import { formatCentralInput } from '../utils/date.js';
 
 export const POST_TYPE_OPTIONS = [
   { value: 'prayer', label: 'Prayer' },
   { value: 'class', label: 'Class' },
   { value: 'announcement', label: 'Announcement' },
+  { value: 'event', label: 'Event' },
 ];
+
+export const POST_TYPE_PLURALS = {
+  prayer: 'Prayers',
+  class: 'Classes',
+  announcement: 'Announcements',
+  event: 'Events',
+  prayer_request: 'Prayer requests',
+};
 
 const IMAGE_MAX = 8 * 1024 * 1024;
 
 export function postTypeLabel(type) {
   if (type === 'prayer_request') return 'Prayer request';
   return POST_TYPE_OPTIONS.find((item) => item.value === type)?.label || type || 'Post';
+}
+
+export function postTypePlural(type) {
+  return POST_TYPE_PLURALS[type] || postTypeLabel(type);
 }
 
 export function safeHttpHref(url) {
@@ -42,11 +56,16 @@ export default function PostComposer({
   submitLabel,
   onSubmit,
   onCancel,
+  allowMembersOnly = false,
 }) {
   const [type, setType] = useState(initial?.type || 'announcement');
   const [title, setTitle] = useState(initial?.title || '');
   const [body, setBody] = useState(initial?.body || '');
   const [linkUrl, setLinkUrl] = useState(initial?.link_url || '');
+  const [starts, setStarts] = useState(formatCentralInput(initial?.event_starts_at));
+  const [ends, setEnds] = useState(formatCentralInput(initial?.event_ends_at));
+  const [location, setLocation] = useState(initial?.event_location || '');
+  const [membersOnly, setMembersOnly] = useState(!!initial?.members_only);
   const [file, setFile] = useState(null);
   const [removeImage, setRemoveImage] = useState(false);
   const [err, setErr] = useState('');
@@ -57,6 +76,10 @@ export default function PostComposer({
     setErr('');
     if (!title.trim()) {
       setErr('Title is required.');
+      return;
+    }
+    if (type === 'event' && !starts) {
+      setErr('Event start is required. Enter it in Central Time.');
       return;
     }
     if (file && file.size > IMAGE_MAX) {
@@ -70,6 +93,10 @@ export default function PostComposer({
         title: title.trim(),
         body,
         link_url: linkUrl.trim() || null,
+        event_starts_at: type === 'event' ? starts : null,
+        event_ends_at: type === 'event' ? (ends || null) : null,
+        event_location: type === 'event' ? (location.trim() || null) : null,
+        members_only: type === 'class' && allowMembersOnly ? membersOnly : false,
       };
       if (file) {
         const form = new FormData();
@@ -105,9 +132,34 @@ export default function PostComposer({
           <label className="form-label small mb-1">Body</label>
           <textarea className="form-control" rows={5} value={body} maxLength={8000} onChange={(e) => setBody(e.target.value)} />
         </div>
+        {type === 'event' && (
+          <>
+            <div className="col-md-4">
+              <label className="form-label small mb-1">Starts (Central Time)</label>
+              <input className="form-control" type="datetime-local" required value={starts} onChange={(e) => setStarts(e.target.value)} />
+            </div>
+            <div className="col-md-4">
+              <label className="form-label small mb-1">Ends (Central Time, optional)</label>
+              <input className="form-control" type="datetime-local" value={ends} onChange={(e) => setEnds(e.target.value)} />
+            </div>
+            <div className="col-md-4">
+              <label className="form-label small mb-1">Location (optional)</label>
+              <input className="form-control" maxLength={255} value={location} onChange={(e) => setLocation(e.target.value)} />
+            </div>
+          </>
+        )}
+        {type === 'class' && allowMembersOnly && (
+          <div className="col-12">
+            <label className="form-check">
+              <input className="form-check-input" type="checkbox" checked={membersOnly} onChange={(e) => setMembersOnly(e.target.checked)} />
+              <span className="form-check-label">Home Org members only</span>
+            </label>
+            <div className="small text-muted">Followers will not see this class. It stays on the feed for members whose Home Org is yours.</div>
+          </div>
+        )}
         <div className="col-md-7">
           <label className="form-label small mb-1">Link (optional)</label>
-          <input className="form-control" value={linkUrl} placeholder="https:// video or course link" onChange={(e) => setLinkUrl(e.target.value)} />
+          <input className="form-control" value={linkUrl} placeholder="https:// video, course, or event link" onChange={(e) => setLinkUrl(e.target.value)} />
         </div>
         <div className="col-md-5">
           <label className="form-label small mb-1">Image (optional, JPEG PNG WEBP GIF, 8 MB)</label>

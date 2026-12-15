@@ -56,6 +56,27 @@ export function formatCentralTime(dateStr) {
   return `${date}, ${time} CT`;
 }
 
+// datetime-local value in America/Chicago, for an event time the server stores in UTC.
+export function formatCentralInput(dateStr) {
+  const dated = parseServerDate(dateStr);
+  if (!dated || Number.isNaN(dated.getTime())) return '';
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: CENTRAL_TIME_ZONE,
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).formatToParts(dated);
+  const map = {};
+  for (const part of parts) {
+    if (part.type !== 'literal') map[part.type] = part.value;
+  }
+  const hour = map.hour === '24' ? '00' : map.hour;
+  return `${map.year}-${map.month}-${map.day}T${hour}:${map.minute}`;
+}
+
 export function relativeTime(dateStr) {
   const d = parseServerDate(dateStr);
   if (!d) return '';

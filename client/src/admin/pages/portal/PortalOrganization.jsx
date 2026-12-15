@@ -6,6 +6,7 @@ import { toast } from '../../../components/Toast.jsx';
 import { useAuth } from '../../../auth/AuthContext.jsx';
 import OrgPostsPanel from './OrgPostsPanel.jsx';
 import ModerationQueue from '../../../components/ModerationQueue.jsx';
+import OrgLearningReport from '../../../components/OrgLearningReport.jsx';
 import { formatCentralTime } from '../../../utils/date.js';
 
 function money(value) {
@@ -388,6 +389,7 @@ export default function PortalOrganization() {
               </div></div>
             </div>
           </div>
+          <OrgLearningReport />
         </div>
       )}
 

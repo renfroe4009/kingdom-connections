@@ -196,7 +196,7 @@ Flag off: these controls are not rendered.
 - Customer portal, **Organization**: members, posts, queue (org admins), reporting, and settings (card, moderation, copy-only sign-up links, org roles). It appears only for a portal user linked to a Kingdom Partner. A viewer can look and can submit a post. An org admin can edit the logo and description, change roles, set moderation, and approve the queue. The public directory updates as soon as they save. A missing logo shows `/assets/sponsors/placeholder.svg`.
 - View-as banner on the portal: **Viewing as &lt;name&gt; - Exit**. The session lasts 15 minutes, cannot save or pay, and payment responses are masked to the last 4. Start and stop are activity rows `portal_view_as_start` and `portal_view_as_stop`.
 
-Client version is `2.9.4`.
+Client version is `2.9.5`.
 
 ## Tests
 
@@ -204,6 +204,8 @@ Client version is `2.9.4`.
 cd server
 node tests/home-org.test.js          # always, no database
 node tests/org-feed.test.js          # follow, feed, hide, flag off, ended sponsors
+node tests/org-feed-phase-b.test.js  # amens, comments, prayers, moderation
+node tests/org-feed-phase-c.test.js  # progress, badges, RSVPs, org isolation
 node tests/org-portal.test.js        # portal picker builder, reports, card edit, view-as
 node tests/invoices.test.js          # existing invoice tests
 node scripts/check-sql-safety.js
@@ -354,12 +356,13 @@ Images on a post: JPEG, PNG, WEBP, GIF, 8 MB, magic bytes, stored like other med
 
 Sponsor card logos on `/sponsors` and on the portal card preview use a padded box with the whole image contained and centered.
 
-Client version is `2.9.4`.
+Client version is `2.9.5`.
 
 ```bash
 cd server
 node tests/org-feed.test.js
 node tests/org-feed-phase-b.test.js
+node tests/org-feed-phase-c.test.js
 ```
 
 ## Phase B — amens, comments, prayer requests, moderation
@@ -394,6 +397,36 @@ Amen and published-comment counts for a feed page are two grouped queries, not o
 - Member portal dashboard: feed times in Central, Amen, comments, and a prayer request box. View-as can read and cannot submit.
 - Portal **Organization** → **Posts** for viewers and admins. **Queue** (with a count) for org admins. **Settings** → **Moderation** for org admins.
 - Admin **Posts**: Posts, Comments, Prayer requests, and Queue, plus the Kingdom Connections comment setting. Hide and unhide are logged.
+
+## Phase C — class progress, badges, and event RSVPs
+
+Client version is `2.9.5`. Migration `006_org_feed_learning` (runner name, idempotent, no drops). `db/schema.sql` includes the new columns, `event` on `post_type`, the three tables, and the migration name.
+
+`org_posts` gains nullable `event_starts_at`, `event_ends_at`, and `event_location`, plus `members_only` (default 0). `post_type` adds `event`. New tables: `org_post_progress` (unique user + post, index post + status), `org_learning_badges` (unique user + badge key), `org_post_rsvps` (unique post + user, index post + response). Routes stay behind `feature.home_org` and return 404 when it is off.
+
+Event start and end are typed as Central Time (a zone-less datetime) and stored UTC. Screens show Central Time. A class post is still not an LMS enrollment. My learning lists class-post progress. Enrolled LMS courses stay on the same Learning page from `/api/portal/lms/courses`. No email or SMS. Progress and RSVP are not written to `activities`. View-as can open the read routes and cannot POST progress or an RSVP.
+
+| Method | Path | Who |
+| --- | --- | --- |
+| POST | `/api/portal/posts/:id/progress` `{ status }` | member who can see the class. `started`, `completed`, or `null` to clear |
+| POST | `/api/portal/posts/:id/rsvp` `{ response }` | member who can see the event. `yes`, `maybe`, `no`, or `null` to clear. 400 when the event is past |
+| GET | `/api/portal/learning` | that member’s class progress, completion times, and badges |
+| GET | `/api/portal/org/learning?page=&pageSize=` | linked org admin or viewer. Home Org members of that org only |
+| GET | `/api/portal/org/posts/:id/rsvps?page=&pageSize=` | linked org admin or viewer. Members include email and phone. Followers are name only |
+| GET | `/api/partners/learning?page=&pageSize=` | `partners.read`. Completion counts for every class post |
+| GET | `/api/partners/posts/:id/rsvps?page=&pageSize=` | `partners.read`. Name, RSVP, and time for any event |
+
+### Where to click (flag on)
+
+- Member portal dashboard: feed filters **Prayers**, **Classes**, **Announcements**, **Events**, and **Prayer requests**. A class has Started / Completed. An event has Yes / Maybe / No, counts, and Past when RSVP is closed. The **My learning** card shows status, Central completion time, and the badge count.
+- Portal **Learning** (`/portal/learning`): the same My learning list above the existing LMS courses.
+- Portal **Organization** → **Posts**: event fields, the Home Org members only checkbox on a class, started/completed or RSVP counts, and **Attendees**. **Reporting** → **Learning** for class counts and the member progress list.
+- Admin **Posts**: an Activity column, **Attendees** on an event, and a **Learning** tab. The Kingdom Connections composer does not offer members only.
+
+Still not built: the Report button, in-dashboard notifications, the Submit-to-KC library queue, and an LMS course limited to one org.
+
+## Not changed in these phases
+
 - Running migrations automatically on server boot
 - A visible settings toggle
 - Charging, email, or SMS changes. Signup attribution runs only after a successful portal registration or a captured membership charge, and a failure there does not fail the signup or the payment

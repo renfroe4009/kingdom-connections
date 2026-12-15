@@ -2486,6 +2486,9 @@ CREATE TABLE `org_follows` (
   CONSTRAINT `fk_org_follows_org` FOREIGN KEY (`organization_id`) REFERENCES `organizations` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `org_post_rsvps`;
+DROP TABLE IF EXISTS `org_learning_badges`;
+DROP TABLE IF EXISTS `org_post_progress`;
 DROP TABLE IF EXISTS `org_post_comments`;
 DROP TABLE IF EXISTS `org_post_amens`;
 DROP TABLE IF EXISTS `prayer_requests`;
@@ -2498,11 +2501,15 @@ CREATE TABLE `org_posts` (
   `id` int unsigned NOT NULL AUTO_INCREMENT,
   `organization_id` int unsigned DEFAULT NULL,
   `scope` enum('org','global') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
-  `post_type` enum('prayer','class','announcement') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `post_type` enum('prayer','class','announcement','event') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
   `title` varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
   `body` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
   `image_url` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `link_url` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `event_starts_at` datetime DEFAULT NULL,
+  `event_ends_at` datetime DEFAULT NULL,
+  `event_location` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `members_only` tinyint(1) NOT NULL DEFAULT '0',
   `org_status` enum('published','unpublished') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'published',
   `kc_hidden` tinyint(1) NOT NULL DEFAULT '0',
   `published_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -2626,7 +2633,59 @@ CREATE TABLE `kc_feed_settings` (
   CONSTRAINT `fk_kc_feed_settings_user` FOREIGN KEY (`updated_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
-INSERT INTO `schema_migrations` (`name`) VALUES ('001_home_org_foundation'), ('002_sponsor_directory'), ('003_org_portal_sponsors'), ('004_org_feed_follows'), ('005_org_feed_interactions');
+DROP TABLE IF EXISTS `org_post_progress`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `org_post_progress` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `post_id` int unsigned NOT NULL,
+  `user_id` int unsigned NOT NULL,
+  `status` enum('started','completed') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `started_at` datetime NOT NULL,
+  `completed_at` datetime DEFAULT NULL,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_org_post_progress_user_post` (`user_id`,`post_id`),
+  KEY `idx_org_post_progress_post_status` (`post_id`,`status`),
+  CONSTRAINT `fk_org_post_progress_post` FOREIGN KEY (`post_id`) REFERENCES `org_posts` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_org_post_progress_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `org_learning_badges`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `org_learning_badges` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `user_id` int unsigned NOT NULL,
+  `badge_key` varchar(80) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `organization_id` int unsigned DEFAULT NULL,
+  `label` varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `earned_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_org_learning_badges_user_badge` (`user_id`,`badge_key`),
+  KEY `idx_org_learning_badges_user` (`user_id`,`earned_at`),
+  CONSTRAINT `fk_org_learning_badges_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_org_learning_badges_org` FOREIGN KEY (`organization_id`) REFERENCES `organizations` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `org_post_rsvps`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `org_post_rsvps` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `post_id` int unsigned NOT NULL,
+  `user_id` int unsigned NOT NULL,
+  `response` enum('yes','maybe','no') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_org_post_rsvps_post_user` (`post_id`,`user_id`),
+  KEY `idx_org_post_rsvps_post_response` (`post_id`,`response`),
+  CONSTRAINT `fk_org_post_rsvps_post` FOREIGN KEY (`post_id`) REFERENCES `org_posts` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_org_post_rsvps_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+INSERT INTO `schema_migrations` (`name`) VALUES ('001_home_org_foundation'), ('002_sponsor_directory'), ('003_org_portal_sponsors'), ('004_org_feed_follows'), ('005_org_feed_interactions'), ('006_org_feed_learning');
 
 /*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;
 

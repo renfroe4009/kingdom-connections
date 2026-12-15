@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import api from '../../../api/client.js';
 import { parseApiError } from '../../../utils/apiError.js';
 import { formatCentralTime } from '../../../utils/date.js';
 import { toast } from '../../../components/Toast.jsx';
 import PostComposer, { POST_TYPE_OPTIONS, postTypeLabel, PostLink } from '../../../components/PostComposer.jsx';
+import EventAttendees from '../../../components/EventAttendees.jsx';
 
 function statusLabel(row) {
   const parts = [];
@@ -19,6 +20,7 @@ export default function OrgPostsPanel({ readOnly }) {
   const [page, setPage] = useState(1);
   const [list, setList] = useState({ rows: [], total: 0, pageSize: 25, can_post: false });
   const [editing, setEditing] = useState(null);
+  const [attendeesFor, setAttendeesFor] = useState(null);
   const [err, setErr] = useState('');
   const [loading, setLoading] = useState(true);
 
@@ -87,12 +89,13 @@ export default function OrgPostsPanel({ readOnly }) {
           <div className="alert alert-light py-2">Posts you submit wait for an organization admin to approve them.</div>
         )}
         {canPost && !editing && (
-          <PostComposer imageUploadPath="/portal/org/posts/image" submitLabel="Publish" onSubmit={createPost} />
+          <PostComposer allowMembersOnly imageUploadPath="/portal/org/posts/image" submitLabel="Publish" onSubmit={createPost} />
         )}
         {canPost && editing && (
           <PostComposer
             key={editing.id}
             initial={editing}
+            allowMembersOnly
             imageUploadPath="/portal/org/posts/image"
             submitLabel="Save"
             onSubmit={savePost}
@@ -108,36 +111,57 @@ export default function OrgPostsPanel({ readOnly }) {
         <div className="table-responsive">
           <table className="table align-middle mb-0">
             <thead>
-              <tr><th>Title</th><th>Type</th><th>Status</th><th></th></tr>
+              <tr><th>Title</th><th>Type</th><th>Status</th><th>Activity</th><th></th></tr>
             </thead>
             <tbody>
               {(list.rows || []).map((row) => {
                 const canEdit = !!row.can_edit && !readOnly;
                 const pending = row.moderation_status === 'pending';
                 return (
-                  <tr key={row.id}>
+                  <Fragment key={row.id}>
+                  <tr>
                     <td>
                       <div className="fw-semibold">{row.title}</div>
                       <div className="small text-muted">{formatCentralTime(row.published_at)}</div>
+                      {row.type === 'class' && row.members_only && <div className="small text-muted">Home Org members only</div>}
                       <PostLink url={row.link_url} />
                     </td>
                     <td>{postTypeLabel(row.type)}</td>
                     <td>{statusLabel(row)}</td>
+                    <td className="small text-muted">
+                      {row.type === 'class' && `Started ${row.started_count || 0} · Completed ${row.completed_count || 0}`}
+                      {row.type === 'event' && `Yes ${row.rsvp_counts?.yes || 0} · Maybe ${row.rsvp_counts?.maybe || 0} · No ${row.rsvp_counts?.no || 0}`}
+                    </td>
                     <td className="text-end">
-                      {canEdit && (
-                        <div className="btn-group">
-                          <button type="button" className="btn btn-sm btn-light" onClick={() => setEditing(row)}>Edit</button>
-                          {!pending && (row.org_status === 'published' && row.moderation_status !== 'rejected'
-                            ? <button type="button" className="btn btn-sm btn-light" onClick={() => setStatus(row, 'unpublished')}>Unpublish</button>
-                            : <button type="button" className="btn btn-sm btn-light" onClick={() => setStatus(row, 'published')}>Publish</button>)}
-                        </div>
-                      )}
+                      <div className="btn-group">
+                        {row.type === 'event' && (
+                          <button type="button" className="btn btn-sm btn-light" onClick={() => setAttendeesFor(attendeesFor === row.id ? null : row.id)}>
+                            Attendees
+                          </button>
+                        )}
+                        {canEdit && (
+                          <>
+                            <button type="button" className="btn btn-sm btn-light" onClick={() => setEditing(row)}>Edit</button>
+                            {!pending && (row.org_status === 'published' && row.moderation_status !== 'rejected'
+                              ? <button type="button" className="btn btn-sm btn-light" onClick={() => setStatus(row, 'unpublished')}>Unpublish</button>
+                              : <button type="button" className="btn btn-sm btn-light" onClick={() => setStatus(row, 'published')}>Publish</button>)}
+                          </>
+                        )}
+                      </div>
                     </td>
                   </tr>
+                  {row.type === 'event' && attendeesFor === row.id && (
+                    <tr>
+                      <td colSpan="5">
+                        <EventAttendees path={`/portal/org/posts/${row.id}/rsvps`} showContact />
+                      </td>
+                    </tr>
+                  )}
+                  </Fragment>
                 );
               })}
               {!loading && (list.rows || []).length === 0 && (
-                <tr><td colSpan="4"><div className="empty-state">No posts yet.</div></td></tr>
+                <tr><td colSpan="5"><div className="empty-state">No posts yet.</div></td></tr>
               )}
             </tbody>
           </table>
