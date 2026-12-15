@@ -183,6 +183,13 @@ export default function GiveWidgetBlock({
   useEffect(() => {
     if (oneTimeOnly && frequency !== 'once') setFrequency('once');
   }, [oneTimeOnly, frequency]);
+  // Optional per-tier label for the one-time choice (e.g. "Annual") and a
+  // preselected frequency when that tier is chosen (default_frequency).
+  const onceLabel = (typeof selectedTierBenefits.once_label === 'string' && selectedTierBenefits.once_label.trim()) || 'One-time';
+  const defaultFrequency = selectedTierBenefits.default_frequency;
+  useEffect(() => {
+    if (defaultFrequency === 'once' || defaultFrequency === 'monthly') setFrequency(defaultFrequency);
+  }, [tierSlug, defaultFrequency]);
   const [step, setStep] = useState(1);
   const [donor, setDonor] = useState({ first_name: '', last_name: '', email: '' });
   const [coverFees, setCoverFees] = useState(false);
@@ -462,7 +469,7 @@ export default function GiveWidgetBlock({
               <div className="freq-toggle">
                 <label>
                   <input type="radio" name={`${domId}-freq`} checked={frequency === 'once'} onChange={() => setFrequency('once')} />
-                  One-time
+                  {onceLabel}
                 </label>
                 {!oneTimeOnly && (
                 <label>
