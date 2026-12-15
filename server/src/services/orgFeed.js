@@ -33,6 +33,10 @@ function canAuthorPosts(access) {
   return !!(access && access.ok && access.role === 'admin');
 }
 
+function canCreatePosts(access) {
+  return !!(access && access.ok && (access.role === 'admin' || access.role === 'viewer'));
+}
+
 function feedLimit(raw) {
   const n = parseInt(raw, 10);
   if (!Number.isFinite(n) || n < 1) return FEED_DEFAULT;
@@ -40,11 +44,45 @@ function feedLimit(raw) {
 }
 
 function stamp(value) {
-  return String(value == null ? '' : value).slice(0, 19);
+  let text = String(value == null ? '' : value).trim();
+  if (/^\d{4}-\d{2}-\d{2}T/.test(text)) text = `${text.slice(0, 10)} ${text.slice(11, 19)}`;
+  return text.slice(0, 19);
+}
+
+// MySQL DATETIME is UTC (the pool uses timezone Z) and comes back without a zone.
+function toIsoUtc(value) {
+  if (value == null || value === '') return null;
+  const text = String(value).trim();
+  if (/[zZ]$|[+-]\d{2}:\d{2}$/.test(text)) {
+    const dated = new Date(text);
+    return Number.isNaN(dated.getTime()) ? text : dated.toISOString();
+  }
+  if (/^\d{4}-\d{2}-\d{2}T/.test(text)) {
+    const dated = new Date(text.endsWith('Z') ? text : `${text.replace(/Z$/i, '')}Z`);
+    return Number.isNaN(dated.getTime()) ? text : dated.toISOString();
+  }
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(text)) {
+    const dated = new Date(`${text.slice(0, 19).replace(' ', 'T')}Z`);
+    return Number.isNaN(dated.getTime()) ? text : dated.toISOString();
+  }
+  const dated = new Date(text);
+  return Number.isNaN(dated.getTime()) ? text : dated.toISOString();
+}
+
+function itemKind(row) {
+  if (!row) return 'post';
+  if (row.item_kind === 'prayer_request' || row.post_type === 'prayer_request') return 'prayer_request';
+  return 'post';
+}
+
+function kindRank(row) {
+  return itemKind(row) === 'prayer_request' ? 0 : 1;
 }
 
 function encodeCursor(row) {
-  return Buffer.from(`${stamp(row.published_at)}|${Number(row.id)}`, 'utf8').toString('base64url');
+  const base = `${stamp(row.published_at)}|${Number(row.id)}`;
+  const body = itemKind(row) === 'prayer_request' ? `${base}|r` : base;
+  return Buffer.from(body, 'utf8').toString('base64url');
 }
 
 function decodeCursor(raw) {
@@ -55,9 +93,9 @@ function decodeCursor(raw) {
   } catch (_err) {
     return null;
   }
-  const match = text.match(/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\|(\d+)$/);
+  const match = text.match(/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\|(\d+)(?:\|([pr]))?$/);
   if (!match) return null;
-  return { t: match[1], id: Number(match[2]) };
+  return { t: match[1], id: Number(match[2]), kind: match[3] === 'r' ? 'prayer_request' : 'post' };
 }
 
 function readCursor(raw) {
@@ -72,6 +110,12 @@ function readPostType(raw) {
   const type = String(raw);
   if (!POST_TYPES.includes(type)) throw httpError(400, 'Type must be prayer, class, or announcement.');
   return type;
+}
+
+function readFeedType(raw) {
+  if (raw == null || raw === '') return null;
+  if (String(raw) === 'prayer_request') return 'prayer_request';
+  return readPostType(raw);
 }
 
 function assertSlug(raw) {
@@ -145,7 +189,16 @@ function isPublished(row) {
 }
 
 function rowVisible(row, audience) {
-  if (!row || !isPublished(row) || isHidden(row)) return false;
+  if (!row) return false;
+  if (itemKind(row) === 'prayer_request') {
+    if (isHidden(row)) return false;
+    if (row.status && row.status !== 'published') return false;
+    if (row.visibility && row.visibility !== 'org_feed') return false;
+    if (row.org_status && !isPublished(row)) return false;
+    return !!(audience.homeOrgId && Number(row.organization_id) === Number(audience.homeOrgId));
+  }
+  if (row.moderation_status === 'pending' || row.moderation_status === 'rejected') return false;
+  if (!isPublished(row) || isHidden(row)) return false;
   if (row.scope === 'global' || row.organization_id == null) return row.scope === 'global';
   const orgId = Number(row.organization_id);
   if (audience.homeOrgId && orgId === audience.homeOrgId) return true;
@@ -159,6 +212,8 @@ function compareNewest(a, b) {
   const ta = stamp(a.published_at);
   const tb = stamp(b.published_at);
   if (ta !== tb) return ta < tb ? 1 : -1;
+  const rank = kindRank(b) - kindRank(a);
+  if (rank !== 0) return rank;
   return Number(b.id) - Number(a.id);
 }
 
@@ -166,25 +221,38 @@ function isStrictlyOlder(row, cursor) {
   const t = stamp(row.published_at);
   if (t < cursor.t) return true;
   if (t > cursor.t) return false;
+  const rowRank = kindRank(row);
+  const cursorRank = cursor.kind === 'prayer_request' ? 0 : 1;
+  if (rowRank !== cursorRank) return rowRank < cursorRank;
   return Number(row.id) < Number(cursor.id);
 }
 
 function shapeFeedItem(row) {
-  const global = row.scope === 'global';
-  return {
+  const prayer = itemKind(row) === 'prayer_request';
+  const global = !prayer && row.scope === 'global';
+  const item = {
     id: Number(row.id),
+    item_kind: prayer ? 'prayer_request' : 'post',
     type: row.post_type,
     title: row.title,
     body: row.body,
     image_url: row.image_url || null,
     link_url: row.link_url || null,
-    published_at: stamp(row.published_at),
+    published_at: toIsoUtc(row.published_at),
     source: {
       kind: global ? 'kingdom_connections' : 'organization',
       name: global ? GLOBAL_SOURCE : (row.organization_name || 'Organization'),
       logo_url: global ? null : (row.logo_url || null),
     },
   };
+  if (prayer) {
+    item.author_name = row.author_name || 'Member';
+    return item;
+  }
+  item.amen_count = Number(row.amen_count || 0);
+  item.amened = !!row.amened;
+  item.comment_count = Number(row.comment_count || 0);
+  return item;
 }
 
 function shapeManagedPost(row) {
@@ -194,6 +262,9 @@ function shapeManagedPost(row) {
     kc_hidden: isHidden(row),
     scope: row.scope,
     organization_id: row.organization_id == null ? null : Number(row.organization_id),
+    created_by: row.created_by == null ? null : Number(row.created_by),
+    moderation_status: row.moderation_status || null,
+    moderation_note: row.moderation_note || null,
   };
 }
 
@@ -202,10 +273,11 @@ function composeFeed(rows, audience, { type = null, cursor = null, limit = FEED_
   const list = [];
   for (const row of rows || []) {
     const id = Number(row.id);
-    if (!id || seen.has(id)) continue;
+    const key = `${itemKind(row)}:${id}`;
+    if (!id || seen.has(key)) continue;
     if (type && row.post_type !== type) continue;
     if (!rowVisible(row, audience)) continue;
-    seen.add(id);
+    seen.add(key);
     list.push(row);
   }
   list.sort(compareNewest);
@@ -239,11 +311,12 @@ function publicFollowRow(row) {
 }
 
 const POST_COLUMNS = `p.id, p.organization_id, p.scope, p.post_type, p.title, p.body,
-  p.image_url, p.link_url, p.org_status, p.kc_hidden, p.published_at,
+  p.image_url, p.link_url, p.org_status, p.kc_hidden, p.moderation_status, p.moderation_note,
+  p.published_at, p.created_by, p.created_at,
   o.name AS organization_name, pp.logo_url, pp.is_public, pp.status AS partner_status`;
 
 function cursorPredicate() {
-  return `(:cursorAt IS NULL OR p.published_at < :cursorAt OR (p.published_at = :cursorAt AND p.id < :cursorId))`;
+  return `(:cursorAt IS NULL OR p.published_at < :cursorAt OR (p.published_at = :cursorAt AND :cursorIsPost = 1 AND p.id < :cursorId))`;
 }
 
 function typePredicate() {
@@ -255,7 +328,7 @@ function branchSql(where) {
     FROM org_posts p
     LEFT JOIN organizations o ON o.id = p.organization_id
     LEFT JOIN partner_profiles pp ON pp.organization_id = p.organization_id
-   WHERE p.org_status = 'published' AND p.kc_hidden = 0
+   WHERE p.org_status = 'published' AND p.kc_hidden = 0 AND p.moderation_status IS NULL
      AND ${typePredicate()}
      AND ${cursorPredicate()}
      AND ${where}`;
@@ -267,6 +340,7 @@ function buildFeedBranches({ homeOrgId, followOrgIds, type, cursor, limit }) {
     postType: type || null,
     cursorAt: cursor ? cursor.t : null,
     cursorId: cursor ? cursor.id : null,
+    cursorIsPost: !cursor || cursor.kind !== 'prayer_request' ? 1 : 0,
   };
   const branches = [{
     sql: `${branchSql("p.scope = 'global'")} ORDER BY p.published_at DESC, p.id DESC LIMIT ${size + 1}`,
@@ -329,7 +403,7 @@ async function loadFollowIds(contactId) {
 }
 
 async function listMemberFeed({ userId, type, cursor, limit }) {
-  const kind = readPostType(type);
+  const kind = readFeedType(type);
   const decoded = readCursor(cursor);
   const actor = await loadActor(userId);
   const followOrgIds = await loadFollowIds(actor.contactId);
@@ -345,7 +419,23 @@ async function listMemberFeed({ userId, type, cursor, limit }) {
     const [rows] = await db.query(branch.sql, branch.params);
     return rows || [];
   }));
-  return composeFeed(groups.flat(), audience, { type: kind, cursor: decoded, limit: size });
+  let prayerRows = [];
+  if (audience.homeOrgId && (kind == null || kind === 'prayer_request')) {
+    const interactions = require('./orgInteractions');
+    prayerRows = await interactions.listFeedPrayers({
+      homeOrgId: audience.homeOrgId,
+      cursor: decoded,
+      limit: size,
+    });
+  }
+  const page = composeFeed(groups.flat().concat(prayerRows), audience, { type: kind, cursor: decoded, limit: size });
+  const interactions = require('./orgInteractions');
+  await interactions.attachFeedCounts(page.rows, userId);
+  return {
+    rows: page.rows,
+    next_cursor: page.next_cursor,
+    home_org: actor.homeOrgId ? { name: actor.homeName || null } : null,
+  };
 }
 
 async function assertStoredImage(url) {
@@ -375,12 +465,12 @@ function normalizePostInput(body, { partial = false } = {}) {
   return next;
 }
 
-async function insertPost({ scope, organizationId, input, imageUrl, userId }) {
+async function insertPost({ scope, organizationId, input, imageUrl, userId, moderationStatus = null }) {
   const [result] = await db.query(
     `INSERT /* org-post-insert */ INTO org_posts
-       (organization_id, scope, post_type, title, body, image_url, link_url, org_status, kc_hidden, published_at, created_by)
+       (organization_id, scope, post_type, title, body, image_url, link_url, org_status, kc_hidden, moderation_status, published_at, created_by)
      VALUES
-       (:organizationId, :scope, :postType, :title, :body, :imageUrl, :linkUrl, 'published', 0, NOW(), :userId)`,
+       (:organizationId, :scope, :postType, :title, :body, :imageUrl, :linkUrl, 'published', 0, :moderationStatus, NOW(), :userId)`,
     {
       organizationId: organizationId || null,
       scope,
@@ -389,6 +479,7 @@ async function insertPost({ scope, organizationId, input, imageUrl, userId }) {
       body: input.body,
       imageUrl: imageUrl || null,
       linkUrl: input.link_url || null,
+      moderationStatus: moderationStatus || null,
       userId,
     }
   );
@@ -438,21 +529,33 @@ async function listOrgPosts(organizationId, query) {
   };
 }
 
-async function updateOrgPost(organizationId, postId, input, imageUrl, imageProvided) {
+async function updateOrgPost(organizationId, postId, input, imageUrl, imageProvided, actor = null) {
   const existing = await loadPost(postId);
   if (!existing || Number(existing.organization_id) !== Number(organizationId) || existing.scope !== 'org') {
     throw httpError(404, 'Post not found');
   }
+  if (actor && actor.role === 'viewer' && Number(existing.created_by) !== Number(actor.userId)) {
+    throw httpError(403, 'You can edit only your own posts.');
+  }
   const orgStatus = input.org_status || existing.org_status;
-  const republish = existing.org_status !== 'published' && orgStatus === 'published';
+  let moderationStatus = existing.moderation_status || null;
+  const wasLive = existing.org_status === 'published' && !existing.moderation_status;
+  if (actor && actor.role === 'viewer' && !wasLive && orgStatus === 'published') {
+    const interactions = require('./orgInteractions');
+    const settings = await interactions.getModerationSettings(organizationId);
+    moderationStatus = settings.viewer_post_mode === 'approval' ? 'pending' : null;
+  }
+  const willBeLive = orgStatus === 'published' && !moderationStatus;
+  const republish = willBeLive && !wasLive ? 1 : 0;
   await db.query(
-    `UPDATE org_posts
+    `UPDATE /* org-post-update */ org_posts
         SET post_type = :postType,
             title = :title,
             body = :body,
             link_url = :linkUrl,
             image_url = :imageUrl,
             org_status = :orgStatus,
+            moderation_status = :moderationStatus,
             published_at = CASE WHEN :republish = 1 THEN NOW() ELSE published_at END
       WHERE id = :id AND organization_id = :orgId AND scope = 'org'`,
     {
@@ -462,7 +565,8 @@ async function updateOrgPost(organizationId, postId, input, imageUrl, imageProvi
       linkUrl: Object.prototype.hasOwnProperty.call(input, 'link_url') ? input.link_url : existing.link_url,
       imageUrl: imageProvided ? imageUrl : existing.image_url,
       orgStatus,
-      republish: republish ? 1 : 0,
+      moderationStatus,
+      republish,
       id: Number(postId),
       orgId: Number(organizationId),
     }
@@ -644,7 +748,10 @@ module.exports = {
   BODY_MAX,
   GLOBAL_SOURCE,
   canAuthorPosts,
+  canCreatePosts,
   feedLimit,
+  toIsoUtc,
+  stamp,
   encodeCursor,
   decodeCursor,
   readCursor,
@@ -677,4 +784,5 @@ module.exports = {
   listFollows,
   followerCount,
   loadActor,
+  loadFollowIds,
 };

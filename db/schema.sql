@@ -15,7 +15,7 @@ DROP TABLE IF EXISTS `activities`;
 CREATE TABLE `activities` (
   `id` int unsigned NOT NULL AUTO_INCREMENT,
   `user_id` int unsigned DEFAULT NULL,
-  `entity_type` enum('contact','organization','deal','task','user','invoice','payment','subscription','recurring_invoice','volunteer_compliance_item','role','org_post') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `entity_type` enum('contact','organization','deal','task','user','invoice','payment','subscription','recurring_invoice','volunteer_compliance_item','role','org_post','org_comment','prayer_request') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
   `entity_id` int unsigned NOT NULL,
   `action` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
   `description` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
@@ -2486,6 +2486,11 @@ CREATE TABLE `org_follows` (
   CONSTRAINT `fk_org_follows_org` FOREIGN KEY (`organization_id`) REFERENCES `organizations` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `org_post_comments`;
+DROP TABLE IF EXISTS `org_post_amens`;
+DROP TABLE IF EXISTS `prayer_requests`;
+DROP TABLE IF EXISTS `org_moderation_settings`;
+DROP TABLE IF EXISTS `kc_feed_settings`;
 DROP TABLE IF EXISTS `org_posts`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
@@ -2504,17 +2509,124 @@ CREATE TABLE `org_posts` (
   `created_by` int unsigned DEFAULT NULL,
   `hidden_by` int unsigned DEFAULT NULL,
   `hidden_at` datetime DEFAULT NULL,
+  `moderation_status` enum('pending','rejected') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `moderation_note` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `reviewed_by` int unsigned DEFAULT NULL,
+  `reviewed_at` datetime DEFAULT NULL,
   `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
   KEY `idx_org_posts_org_feed` (`organization_id`,`org_status`,`kc_hidden`,`published_at`,`id`),
   KEY `idx_org_posts_scope_feed` (`scope`,`org_status`,`kc_hidden`,`published_at`,`id`),
+  KEY `idx_org_posts_moderation` (`organization_id`,`moderation_status`,`created_at`,`id`),
+  KEY `idx_org_posts_moderation_status` (`moderation_status`,`created_at`,`id`),
   CONSTRAINT `fk_org_posts_org` FOREIGN KEY (`organization_id`) REFERENCES `organizations` (`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_org_posts_author` FOREIGN KEY (`created_by`) REFERENCES `users` (`id`) ON DELETE SET NULL,
-  CONSTRAINT `fk_org_posts_hider` FOREIGN KEY (`hidden_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+  CONSTRAINT `fk_org_posts_hider` FOREIGN KEY (`hidden_by`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_org_posts_reviewer` FOREIGN KEY (`reviewed_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
-INSERT INTO `schema_migrations` (`name`) VALUES ('001_home_org_foundation'), ('002_sponsor_directory'), ('003_org_portal_sponsors'), ('004_org_feed_follows');
+DROP TABLE IF EXISTS `org_post_amens`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `org_post_amens` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `post_id` int unsigned NOT NULL,
+  `user_id` int unsigned NOT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_org_post_amens_post_user` (`post_id`,`user_id`),
+  CONSTRAINT `fk_org_post_amens_post` FOREIGN KEY (`post_id`) REFERENCES `org_posts` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_org_post_amens_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `org_post_comments`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `org_post_comments` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `post_id` int unsigned NOT NULL,
+  `organization_id` int unsigned DEFAULT NULL,
+  `user_id` int unsigned NOT NULL,
+  `author_name` varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `body` varchar(2000) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `status` enum('pending','published','rejected') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'published',
+  `review_note` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `reviewed_by` int unsigned DEFAULT NULL,
+  `reviewed_at` datetime DEFAULT NULL,
+  `kc_hidden` tinyint(1) NOT NULL DEFAULT '0',
+  `hidden_by` int unsigned DEFAULT NULL,
+  `hidden_at` datetime DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_org_post_comments_post_status_created` (`post_id`,`status`,`created_at`,`id`),
+  KEY `idx_org_post_comments_org_status_created` (`organization_id`,`status`,`created_at`,`id`),
+  KEY `idx_org_post_comments_status_created` (`status`,`created_at`,`id`),
+  CONSTRAINT `fk_org_post_comments_post` FOREIGN KEY (`post_id`) REFERENCES `org_posts` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_org_post_comments_org` FOREIGN KEY (`organization_id`) REFERENCES `organizations` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_org_post_comments_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_org_post_comments_reviewer` FOREIGN KEY (`reviewed_by`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_org_post_comments_hider` FOREIGN KEY (`hidden_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `prayer_requests`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `prayer_requests` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `organization_id` int unsigned NOT NULL,
+  `user_id` int unsigned NOT NULL,
+  `author_name` varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `body` varchar(4000) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `visibility` enum('org_only','org_feed') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'org_only',
+  `status` enum('pending','published','rejected') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'published',
+  `review_note` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `reviewed_by` int unsigned DEFAULT NULL,
+  `reviewed_at` datetime DEFAULT NULL,
+  `kc_hidden` tinyint(1) NOT NULL DEFAULT '0',
+  `hidden_by` int unsigned DEFAULT NULL,
+  `hidden_at` datetime DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_prayer_requests_org_status_created` (`organization_id`,`status`,`created_at`,`id`),
+  KEY `idx_prayer_requests_feed` (`organization_id`,`visibility`,`status`,`kc_hidden`,`created_at`,`id`),
+  KEY `idx_prayer_requests_user_created` (`user_id`,`created_at`,`id`),
+  KEY `idx_prayer_requests_status_created` (`status`,`created_at`,`id`),
+  CONSTRAINT `fk_prayer_requests_org` FOREIGN KEY (`organization_id`) REFERENCES `organizations` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_prayer_requests_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_prayer_requests_reviewer` FOREIGN KEY (`reviewed_by`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_prayer_requests_hider` FOREIGN KEY (`hidden_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `org_moderation_settings`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `org_moderation_settings` (
+  `organization_id` int unsigned NOT NULL,
+  `comment_mode` enum('auto','approval') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'auto',
+  `prayer_mode` enum('auto','approval') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'approval',
+  `viewer_post_mode` enum('auto','approval') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'auto',
+  `updated_by` int unsigned DEFAULT NULL,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`organization_id`),
+  CONSTRAINT `fk_org_moderation_settings_org` FOREIGN KEY (`organization_id`) REFERENCES `organizations` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_org_moderation_settings_user` FOREIGN KEY (`updated_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `kc_feed_settings`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `kc_feed_settings` (
+  `id` tinyint unsigned NOT NULL,
+  `comment_mode` enum('auto','approval') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'auto',
+  `updated_by` int unsigned DEFAULT NULL,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  CONSTRAINT `fk_kc_feed_settings_user` FOREIGN KEY (`updated_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+INSERT INTO `schema_migrations` (`name`) VALUES ('001_home_org_foundation'), ('002_sponsor_directory'), ('003_org_portal_sponsors'), ('004_org_feed_follows'), ('005_org_feed_interactions');
 
 /*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;
 

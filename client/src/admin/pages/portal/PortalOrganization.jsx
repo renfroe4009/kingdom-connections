@@ -5,6 +5,8 @@ import { parseApiError } from '../../../utils/apiError.js';
 import { toast } from '../../../components/Toast.jsx';
 import { useAuth } from '../../../auth/AuthContext.jsx';
 import OrgPostsPanel from './OrgPostsPanel.jsx';
+import ModerationQueue from '../../../components/ModerationQueue.jsx';
+import { formatCentralTime } from '../../../utils/date.js';
 
 function money(value) {
   return `$${Number(value || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -30,6 +32,104 @@ async function downloadCsv(path, params, filename) {
   link.download = filename;
   link.click();
   URL.revokeObjectURL(href);
+}
+
+function OrgPrayerList() {
+  const [list, setList] = useState({ rows: [], total: 0, pageSize: 25 });
+  const [page, setPage] = useState(1);
+  const [err, setErr] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    api.get('/portal/org/prayer-requests', { params: { page, pageSize: 25 } })
+      .then(({ data }) => { if (!cancelled) setList(data); })
+      .catch((error) => { if (!cancelled) setErr(parseApiError(error, 'Could not load prayer requests')); });
+    return () => { cancelled = true; };
+  }, [page]);
+
+  const pages = Math.max(1, Math.ceil(Number(list.total || 0) / Number(list.pageSize || 25)));
+
+  return (
+    <div className="card">
+      <div className="card-body">
+        <h6 className="small text-uppercase text-muted">Prayer requests</h6>
+        <p className="small text-muted">Includes org-only requests, which members of the feed do not see. A name and the request text are shown. Email and phone are not.</p>
+        {err && <div className="alert alert-danger py-2">{err}</div>}
+        {(list.rows || []).map((row) => (
+          <div key={row.id} className="border-top py-2">
+            <div className="small text-muted">
+              {row.author_name || 'Member'} · {formatCentralTime(row.created_at)} · {row.visibility === 'org_feed' ? 'Org feed' : 'Org only'} · {row.status}
+              {row.kc_hidden ? ' · Hidden by Kingdom Connections' : ''}
+            </div>
+            <div style={{ whiteSpace: 'pre-wrap' }}>{row.body}</div>
+          </div>
+        ))}
+        {(list.rows || []).length === 0 && <div className="empty-state">No prayer requests.</div>}
+        <div className="btn-group mt-2">
+          <button type="button" className="btn btn-sm btn-light" disabled={page <= 1} onClick={() => setPage((n) => n - 1)}>Previous</button>
+          <button type="button" className="btn btn-sm btn-light" disabled={page >= pages} onClick={() => setPage((n) => n + 1)}>Next</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ModerationSettings({ readOnly }) {
+  const [settings, setSettings] = useState(null);
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    api.get('/portal/org/moderation')
+      .then(({ data }) => { if (!cancelled) setSettings(data); })
+      .catch((error) => { if (!cancelled) setErr(parseApiError(error, 'Could not load moderation settings')); });
+    return () => { cancelled = true; };
+  }, []);
+
+  async function save(event) {
+    event.preventDefault();
+    setBusy(true);
+    setErr('');
+    try {
+      const { data } = await api.put('/portal/org/moderation', settings);
+      setSettings(data);
+      toast('Moderation settings saved', 'success');
+    } catch (error) {
+      setErr(parseApiError(error, 'Could not save moderation settings'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!settings) return <div className="card mb-3"><div className="card-body">{err || 'Loading moderation settings…'}</div></div>;
+
+  function field(key, label, help) {
+    return (
+      <label className="d-block mb-3">
+        <span className="form-label mb-1">{label}</span>
+        <select className="form-select" value={settings[key]} disabled={readOnly} onChange={(e) => setSettings({ ...settings, [key]: e.target.value })}>
+          <option value="auto">Auto-publish</option>
+          <option value="approval">Needs approval</option>
+        </select>
+        <span className="small text-muted">{help}</span>
+      </label>
+    );
+  }
+
+  return (
+    <div className="card mb-3"><div className="card-body">
+      <h6 className="small text-uppercase text-muted">Moderation</h6>
+      <p className="small text-muted">Org-only prayer requests are visible to organization admins immediately and are not queued. Comments on Kingdom Connections posts are moderated by Kingdom Connections staff.</p>
+      {err && <div className="alert alert-danger py-2">{err}</div>}
+      <form onSubmit={save}>
+        {field('comment_mode', 'Member comments', 'Default is auto-publish.')}
+        {field('prayer_mode', 'Prayer requests shared to the feed', 'Default is needs approval. Org-only requests skip this.')}
+        {field('viewer_post_mode', 'Posts by organization viewers', 'Default is auto-publish. Viewers cannot edit someone else’s post or these settings.')}
+        <button className="btn btn-primary" type="submit" disabled={readOnly || busy}>{busy ? 'Saving…' : 'Save moderation'}</button>
+      </form>
+    </div></div>
+  );
 }
 
 export default function PortalOrganization() {
@@ -161,18 +261,28 @@ export default function PortalOrganization() {
         {[
           ['members', 'Members'],
           ['posts', 'Posts'],
+          ...(org.role === 'admin' ? [['queue', 'Queue']] : []),
           ['reports', 'Reporting'],
           ['settings', 'Settings'],
         ].map(([key, label]) => (
           <li className="nav-item" key={key}>
             <button type="button" className={'nav-link' + (tab === key ? ' active' : '')} onClick={() => setTab(key)}>
               {label}
+              {key === 'queue' && (
+                <span className="badge bg-light text-dark ms-1">{org.counts?.queue_count || 0}</span>
+              )}
             </button>
           </li>
         ))}
       </ul>
 
       {tab === 'posts' && <OrgPostsPanel readOnly={readOnly} />}
+      {tab === 'queue' && org.role === 'admin' && (
+        <div className="d-flex flex-column gap-3">
+          <ModerationQueue queuePath="/portal/org/queue" readOnly={readOnly || !org.can_moderate} onChanged={loadOrg} />
+          <OrgPrayerList />
+        </div>
+      )}
 
       {tab === 'members' && (
         <div className="card">
@@ -308,6 +418,7 @@ export default function PortalOrganization() {
             </div></div>
           </div>
           <div className="col-lg-6">
+            {org.role === 'admin' && <ModerationSettings readOnly={readOnly || !org.can_moderate} />}
             <div className="card mb-3"><div className="card-body">
               <h6 className="small text-uppercase text-muted">Sign-up links</h6>
               <p className="small text-muted">Copy and share. Creating a new link stays with staff.</p>

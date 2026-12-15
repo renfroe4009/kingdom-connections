@@ -333,7 +333,9 @@ async function run() {
     try { feed.cleanPostLink('javascript:alert(1)'); } catch (err) { script = err.status === 400; }
     assert(script, 'script link rejected');
     assertEq(feed.canAuthorPosts({ ok: true, role: 'admin' }), true, 'admin posts');
-    assertEq(feed.canAuthorPosts({ ok: true, role: 'viewer' }), false, 'viewer reads');
+    assertEq(feed.canAuthorPosts({ ok: true, role: 'viewer' }), false, 'viewer is not the org admin');
+    assertEq(feed.canCreatePosts({ ok: true, role: 'viewer' }), true, 'viewer may submit a post');
+    assertEq(feed.canCreatePosts({ ok: false, role: 'viewer' }), false, 'unlinked cannot post');
   });
 
   await test('ended sponsors are hidden until the status filter selects them', async () => {
@@ -401,7 +403,7 @@ async function run() {
     assertEq(listed.body.rows, [], 'empty follows');
   });
 
-  await test('org admins post and viewers cannot, and posts stay on that org', async () => {
+  await test('org viewers can submit a post, cannot edit another author, and posts stay on that org', async () => {
     enable();
     portalUser();
     state.access = {
@@ -410,10 +412,13 @@ async function run() {
     };
     state.posts = [
       { id: 9, organization_id: 20, scope: 'org', post_type: 'prayer', title: 'Elsewhere', body: 'No', org_status: 'published', kc_hidden: 0, published_at: '2026-12-01 08:00:00', organization_name: 'Other' },
+      { id: 11, organization_id: 10, created_by: 99, scope: 'org', post_type: 'prayer', title: 'Staff', body: 'Theirs', org_status: 'published', kc_hidden: 0, published_at: '2026-12-01 08:30:00', organization_name: 'Grace' },
     ];
-    const denied = await request(app).post('/api/portal/org/posts').send({ type: 'prayer', title: 'Hi', body: 'There' });
-    assertEq(denied.status, 403, 'viewer cannot post');
-    assert(!state.queries.some((sql) => sql.includes('org-post-insert')), 'no insert');
+    const viewerPost = await request(app).post('/api/portal/org/posts').send({ type: 'prayer', title: 'Hi', body: 'There' });
+    assertEq(viewerPost.status, 201, 'viewer can post');
+    assertEq(viewerPost.body.post.title, 'Hi', 'viewer title');
+    const deniedEdit = await request(app).patch('/api/portal/org/posts/11').send({ title: 'Nope' });
+    assertEq(deniedEdit.status, 403, 'cannot edit another author');
     state.access.org_role = 'admin';
     const created = await request(app).post('/api/portal/org/posts').send({ type: 'class', title: 'Study', body: 'Read <b>this</b>', link_url: 'https://example.com/class' });
     assertEq(created.status, 201, 'admin posted');

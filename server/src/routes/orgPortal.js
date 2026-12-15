@@ -118,7 +118,9 @@ router.get('/org', requireAuth, requirePortalUser, requireReady, requireOrg, asy
     );
     const counts = await loadCounts(orgId);
     const feed = require('../services/orgFeed');
+    const interactions = require('../services/orgInteractions');
     counts.follower_count = await feed.followerCount(orgId);
+    counts.queue_count = req.orgAccess.role === 'admin' ? await interactions.queueCount(orgId) : 0;
     const links = profile ? await loadLinks(orgId, profile.slug) : [];
     res.json({
       visible: access.sponsorSectionVisible(req.orgAccess),
@@ -131,6 +133,7 @@ router.get('/org', requireAuth, requirePortalUser, requireReady, requireOrg, asy
       can_edit_card: req.orgAccess.canEditCard && !req.user.portal_view_as,
       can_manage_roles: req.orgAccess.canManageRoles && !req.user.portal_view_as,
       can_post: req.orgAccess.role === 'admin' && !req.user.portal_view_as,
+      can_moderate: req.orgAccess.role === 'admin' && !req.user.portal_view_as,
       read_only: !!req.user.portal_view_as,
       profile: profile ? {
         public_description: profile.public_description || '',

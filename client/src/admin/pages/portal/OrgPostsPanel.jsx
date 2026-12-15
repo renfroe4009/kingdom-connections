@@ -1,8 +1,18 @@
 import { useEffect, useState } from 'react';
 import api from '../../../api/client.js';
 import { parseApiError } from '../../../utils/apiError.js';
+import { formatCentralTime } from '../../../utils/date.js';
 import { toast } from '../../../components/Toast.jsx';
-import PostComposer, { POST_TYPE_OPTIONS, postTypeLabel } from '../../../components/PostComposer.jsx';
+import PostComposer, { POST_TYPE_OPTIONS, postTypeLabel, PostLink } from '../../../components/PostComposer.jsx';
+
+function statusLabel(row) {
+  const parts = [];
+  if (row.moderation_status === 'pending') parts.push('Waiting for approval');
+  else if (row.moderation_status === 'rejected') parts.push('Not approved');
+  else parts.push(row.org_status === 'published' ? 'Live' : 'Unpublished');
+  if (row.kc_hidden) parts.push('Hidden by Kingdom Connections');
+  return parts.join(' · ');
+}
 
 export default function OrgPostsPanel({ readOnly }) {
   const [type, setType] = useState('');
@@ -34,9 +44,11 @@ export default function OrgPostsPanel({ readOnly }) {
   const pages = Math.max(1, Math.ceil(Number(list.total || 0) / Number(list.pageSize || 25)));
 
   async function createPost(payload) {
-    await api.post('/portal/org/posts', payload);
+    const { data } = await api.post('/portal/org/posts', payload);
     setEditing(null);
-    toast('Post is live for your members', 'success');
+    toast(data?.post?.moderation_status === 'pending'
+      ? 'Submitted for an organization admin to approve'
+      : 'Post is live for your members', 'success');
     setPage(1);
     if (page === 1) await load(1, type);
   }
@@ -51,8 +63,11 @@ export default function OrgPostsPanel({ readOnly }) {
   async function setStatus(row, orgStatus) {
     setErr('');
     try {
-      await api.patch(`/portal/org/posts/${row.id}`, { org_status: orgStatus });
-      toast(orgStatus === 'published' ? 'Post published' : 'Post unpublished', 'success');
+      const { data } = await api.patch(`/portal/org/posts/${row.id}`, { org_status: orgStatus });
+      const pending = data?.post?.moderation_status === 'pending';
+      toast(pending
+        ? 'Submitted for an organization admin to approve'
+        : (orgStatus === 'published' ? 'Post published' : 'Post unpublished'), 'success');
       await load();
     } catch (error) {
       setErr(parseApiError(error, 'Could not update that post'));
@@ -63,10 +78,14 @@ export default function OrgPostsPanel({ readOnly }) {
     <div className="card">
       <div className="card-body">
         <p className="small text-muted">
-          Posts go live to members whose Home Org is this organization, and to members who follow you. Kingdom Connections can hide a post. Followers are a count only.
+          Posts go live to members whose Home Org is this organization, and to members who follow you. Kingdom Connections can hide a post. Followers are a count only. Times are Central.
         </p>
         {err && <div className="alert alert-danger py-2">{err}</div>}
-        {!canPost && <div className="alert alert-light py-2">Organization viewers can read posts. An organization admin publishes them.</div>}
+        {readOnly && <div className="alert alert-warning py-2">This view-as session is read-only.</div>}
+        {!readOnly && !list.can_post && <div className="alert alert-light py-2">You can read posts here. Publishing needs an organization role on this partner.</div>}
+        {canPost && !list.can_moderate && list.viewer_post_mode === 'approval' && (
+          <div className="alert alert-light py-2">Posts you submit wait for an organization admin to approve them.</div>
+        )}
         {canPost && !editing && (
           <PostComposer imageUploadPath="/portal/org/posts/image" submitLabel="Publish" onSubmit={createPost} />
         )}
@@ -92,29 +111,31 @@ export default function OrgPostsPanel({ readOnly }) {
               <tr><th>Title</th><th>Type</th><th>Status</th><th></th></tr>
             </thead>
             <tbody>
-              {(list.rows || []).map((row) => (
-                <tr key={row.id}>
-                  <td>
-                    <div className="fw-semibold">{row.title}</div>
-                    <div className="small text-muted">{String(row.published_at || '').replace('T', ' ').slice(0, 16)}</div>
-                  </td>
-                  <td>{postTypeLabel(row.type)}</td>
-                  <td>
-                    {row.org_status === 'published' ? 'Live' : 'Unpublished'}
-                    {row.kc_hidden ? ' · Hidden by Kingdom Connections' : ''}
-                  </td>
-                  <td className="text-end">
-                    {canPost && (
-                      <div className="btn-group">
-                        <button type="button" className="btn btn-sm btn-light" onClick={() => setEditing(row)}>Edit</button>
-                        {row.org_status === 'published'
-                          ? <button type="button" className="btn btn-sm btn-light" onClick={() => setStatus(row, 'unpublished')}>Unpublish</button>
-                          : <button type="button" className="btn btn-sm btn-light" onClick={() => setStatus(row, 'published')}>Publish</button>}
-                      </div>
-                    )}
-                  </td>
-                </tr>
-              ))}
+              {(list.rows || []).map((row) => {
+                const canEdit = !!row.can_edit && !readOnly;
+                const pending = row.moderation_status === 'pending';
+                return (
+                  <tr key={row.id}>
+                    <td>
+                      <div className="fw-semibold">{row.title}</div>
+                      <div className="small text-muted">{formatCentralTime(row.published_at)}</div>
+                      <PostLink url={row.link_url} />
+                    </td>
+                    <td>{postTypeLabel(row.type)}</td>
+                    <td>{statusLabel(row)}</td>
+                    <td className="text-end">
+                      {canEdit && (
+                        <div className="btn-group">
+                          <button type="button" className="btn btn-sm btn-light" onClick={() => setEditing(row)}>Edit</button>
+                          {!pending && (row.org_status === 'published' && row.moderation_status !== 'rejected'
+                            ? <button type="button" className="btn btn-sm btn-light" onClick={() => setStatus(row, 'unpublished')}>Unpublish</button>
+                            : <button type="button" className="btn btn-sm btn-light" onClick={() => setStatus(row, 'published')}>Publish</button>)}
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
               {!loading && (list.rows || []).length === 0 && (
                 <tr><td colSpan="4"><div className="empty-state">No posts yet.</div></td></tr>
               )}

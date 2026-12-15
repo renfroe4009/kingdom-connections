@@ -45,8 +45,9 @@ Do not boot the server to migrate. `src/index.js` does not run migrations.
 | `002_sponsor_directory` | Directory fields, default Home Org flag, `default_org` source. Does not create an organization or turn the flag on |
 | `003_org_portal_sponsors` | `card_editor_contact_id`, `org_portal_roles`, report indexes, `portal.impersonate` for admin only |
 | `004_org_feed_follows` | `org_follows`, `org_posts`, feed indexes, `activities.entity_type` value `org_post` |
+| `005_org_feed_interactions` | Amens, comments, prayer requests, per-org moderation, KC comment mode, nullable post moderation columns, `activities.entity_type` values `org_comment` and `prayer_request` |
 
-Fresh installs: `db/schema.sql` already contains the final tables and records `001_home_org_foundation`, `002_sponsor_directory`, `003_org_portal_sponsors`, and `004_org_feed_follows` in `schema_migrations`. `db/seed.sql` grants the new permissions (ids 31, 32, and 33). The seed does not turn the flag on.
+Fresh installs: `db/schema.sql` already contains the final tables and records `001_home_org_foundation`, `002_sponsor_directory`, `003_org_portal_sponsors`, `004_org_feed_follows`, and `005_org_feed_interactions` in `schema_migrations`. `db/seed.sql` grants the new permissions (ids 31, 32, and 33). The seed does not turn the flag on.
 
 ### Tables and columns
 
@@ -177,7 +178,7 @@ Written with the existing `logActivity` after the database change (best-effort):
 - organization `partner_card_updated`, `org_portal_role_updated`, `portal_user_org_linked`, `portal_user_org_unlinked` (these four are required writes; a logging failure fails the request)
 - user `portal_view_as_start`, `portal_view_as_stop` (actor, portal user, and time in the meta)
 
-Phase 1 and the org portal write `contact`, `organization`, or `user`. Phase A adds `org_post` for hide and unhide. See the Phase A section.
+Phase 1 and the org portal write `contact`, `organization`, or `user`. Phase A adds `org_post` for hide and unhide. Phase B adds `org_comment` and `prayer_request`. See the Phase A and Phase B sections.
 
 ## Where to click
 
@@ -192,10 +193,10 @@ Flag off: these controls are not rendered.
 - Fundraising top nav and the left sidebar under Fundraising: **Sponsors** and **Posts**. Both need `partners.read` and the flag. The sidebar item is active on that exact route. Sponsors lists and the three read-only reports hide ended partners until the status filter is Ended. The same status is sent with the on-screen report and the CSV. Each sponsor row links to the organization page. Posts publishes Kingdom Connections items and hides any post. Portal Users stays in the user menu. View-as stays a button on Portal Users, a contact, and an organization.
 - Organization page, Kingdom Partner card: **Primary contact record**, **Who may edit the sponsor card** (blank = primary contact), and **Organization portal users** (org admin or viewer). The person needs a portal login whose contact is linked to this organization (Settings → Portal Users).
 - Settings → Portal Users: Organization column, **Link org** / **Unlink** (writes `contacts.organization_id`, not Home Org), and **View as user**. The same **View as user** button is on a contact page when that contact has a portal login, and on an organization page when a linked portal user exists.
-- Customer portal, **Organization**: members, reporting, and settings (card, copy-only sign-up links, org roles). It appears only for a portal user linked to a Kingdom Partner. A viewer can look. An org admin can edit the logo and description and change roles. The public directory updates as soon as they save. A missing logo shows `/assets/sponsors/placeholder.svg`.
+- Customer portal, **Organization**: members, posts, queue (org admins), reporting, and settings (card, moderation, copy-only sign-up links, org roles). It appears only for a portal user linked to a Kingdom Partner. A viewer can look and can submit a post. An org admin can edit the logo and description, change roles, set moderation, and approve the queue. The public directory updates as soon as they save. A missing logo shows `/assets/sponsors/placeholder.svg`.
 - View-as banner on the portal: **Viewing as &lt;name&gt; - Exit**. The session lasts 15 minutes, cannot save or pay, and payment responses are masked to the last 4. Start and stop are activity rows `portal_view_as_start` and `portal_view_as_stop`.
 
-Client version is `2.9.3`.
+Client version is `2.9.4`.
 
 ## Tests
 
@@ -353,12 +354,46 @@ Images on a post: JPEG, PNG, WEBP, GIF, 8 MB, magic bytes, stored like other med
 
 Sponsor card logos on `/sponsors` and on the portal card preview use a padded box with the whole image contained and centered.
 
-Client version is `2.9.3`.
+Client version is `2.9.4`.
 
 ```bash
 cd server
 node tests/org-feed.test.js
+node tests/org-feed-phase-b.test.js
 ```
+
+## Phase B — amens, comments, prayer requests, moderation
+
+Migration `005_org_feed_interactions` (runner name, idempotent, no drops). `db/schema.sql` includes the new tables and the migration name.
+
+Feed and post times stay UTC in MySQL and are returned as ISO strings with `Z`. Screens format them in America/Chicago (`Dec 14, 2026, 5:30 PM CT`, or `Today, 5:30 PM CT`). Post links render as links only for `http` and `https`.
+
+Amen and published-comment counts for a feed page are two grouped queries, not one query per post. The member feed stays cursor-based. Prayer requests are a separate table merged into that cursor for the member’s Home Org only.
+
+| Method | Path | Who |
+| --- | --- | --- |
+| POST | `/api/portal/posts/:id/amen` | member who can see the post. Body `{ amened }` optional; omit to toggle |
+| GET | `/api/portal/posts/:id/comments?cursor=&limit=` | same audience. Latest first, then a cursor |
+| POST | `/api/portal/posts/:id/comments` `{ body }` | same audience |
+| DELETE | `/api/portal/posts/:id/comments/:commentId` | the comment’s author |
+| GET | `/api/portal/prayer-requests` | the member’s own requests |
+| POST | `/api/portal/prayer-requests` `{ body, visibility }` | member with a Home Org. `org_only` (default) or `org_feed` |
+| GET, PUT | `/api/portal/org/moderation` | org admin. Three switches |
+| GET | `/api/portal/org/queue` | org admin. Pending comments, shared prayers, viewer posts |
+| GET | `/api/portal/org/prayer-requests` | org admin. Includes org-only requests |
+| POST | `/api/portal/org/queue/:kind/:id/approve` and `/reject` | org admin. `kind` is `comment`, `prayer_request`, or `post` |
+| GET | `/api/partners/comments` and `POST /api/partners/comments/:id/hide` | `partners.read` / `partners.write` |
+| GET | `/api/partners/prayer-requests` and `POST /api/partners/prayer-requests/:id/hide` | same |
+| GET | `/api/partners/queue` and `POST /api/partners/queue/:kind/:id/approve` or `/reject` | staff, every org |
+| GET, PUT | `/api/partners/moderation` `{ comment_mode }` | Kingdom Connections comments on global posts |
+
+`POST /api/portal/org/posts` is now allowed for an org viewer as well as an org admin. A viewer’s post is live, or `moderation_status` `pending`, based on that org’s viewer-post setting. View-as still cannot write. Flag off: 404.
+
+### Where to click (flag on)
+
+- Member portal dashboard: feed times in Central, Amen, comments, and a prayer request box. View-as can read and cannot submit.
+- Portal **Organization** → **Posts** for viewers and admins. **Queue** (with a count) for org admins. **Settings** → **Moderation** for org admins.
+- Admin **Posts**: Posts, Comments, Prayer requests, and Queue, plus the Kingdom Connections comment setting. Hide and unhide are logged.
 - Running migrations automatically on server boot
 - A visible settings toggle
 - Charging, email, or SMS changes. Signup attribution runs only after a successful portal registration or a captured membership charge, and a failure there does not fail the signup or the payment

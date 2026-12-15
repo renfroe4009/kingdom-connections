@@ -6,8 +6,10 @@ import { formatDateOnly } from '../../../utils/date.js';
 import MemberFeed from '../../../components/MemberFeed.jsx';
 import { SponsorFollowPanel } from '../../../components/SponsorFollows.jsx';
 import { fetchHomeOrgEnabled } from '../../../utils/homeOrgFlag.js';
+import { useAuth } from '../../../auth/AuthContext.jsx';
 
 export default function PortalDashboard() {
+  const { impersonating } = useAuth();
   const [me, setMe] = useState(null);
   const [invoices, setInvoices] = useState([]);
   const [donations, setDonations] = useState({ rows: [], total: 0 });
@@ -47,7 +49,7 @@ export default function PortalDashboard() {
       <h3 className="fw-bolder mb-1">Welcome back{me?.contact?.first_name ? `, ${me.contact.first_name}` : ''}.</h3>
       <p className="text-muted">Here's a snapshot of your giving and membership.</p>
 
-      {homeOrgOn && <MemberFeed />}
+      {homeOrgOn && <MemberFeed readOnly={!!impersonating?.portal_view_as} />}
       {homeOrgOn && <SponsorFollowPanel active={homeOrgOn} />}
 
       {sponsor && (

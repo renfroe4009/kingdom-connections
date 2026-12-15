@@ -11,19 +11,29 @@ export const POST_TYPE_OPTIONS = [
 const IMAGE_MAX = 8 * 1024 * 1024;
 
 export function postTypeLabel(type) {
+  if (type === 'prayer_request') return 'Prayer request';
   return POST_TYPE_OPTIONS.find((item) => item.value === type)?.label || type || 'Post';
 }
 
-export function safePostHref(url) {
-  if (!url) return '';
-  if (url.startsWith('/') && !url.startsWith('//')) return url;
+export function safeHttpHref(url) {
+  if (!url || typeof url !== 'string') return '';
   try {
-    const parsed = new URL(url);
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return url;
+    const parsed = new URL(url.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    return parsed.href;
   } catch (_err) {
     return '';
   }
-  return '';
+}
+
+export function safePostHref(url) {
+  return safeHttpHref(url);
+}
+
+export function PostLink({ url }) {
+  const href = safeHttpHref(url);
+  if (!href) return null;
+  return <a href={href} target="_blank" rel="noopener noreferrer">{href}</a>;
 }
 
 export default function PostComposer({

@@ -28,6 +28,34 @@ export function formatDateOnly(dateStr) {
   return new Date(y, m - 1, d).toLocaleDateString();
 }
 
+const CENTRAL_TIME_ZONE = 'America/Chicago';
+
+// Feed and prayer times are stored in UTC and shown in Central Time.
+export function formatCentralTime(dateStr) {
+  const dated = parseServerDate(dateStr);
+  if (!dated || Number.isNaN(dated.getTime())) return '';
+  const time = new Intl.DateTimeFormat('en-US', {
+    timeZone: CENTRAL_TIME_ZONE,
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  }).format(dated);
+  const dayKey = new Intl.DateTimeFormat('en-CA', {
+    timeZone: CENTRAL_TIME_ZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
+  if (dayKey.format(dated) === dayKey.format(new Date())) return `Today, ${time} CT`;
+  const date = new Intl.DateTimeFormat('en-US', {
+    timeZone: CENTRAL_TIME_ZONE,
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  }).format(dated);
+  return `${date}, ${time} CT`;
+}
+
 export function relativeTime(dateStr) {
   const d = parseServerDate(dateStr);
   if (!d) return '';

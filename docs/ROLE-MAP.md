@@ -144,7 +144,7 @@ Phases named by the owner: (A) feed and follow, (B) interactions, including thos
 
 ## Phased plan
 
-Phase A is built. Do not build phases B or C from this document until the remaining open questions are answered, and do not build org-scoped LMS classes until the host-gate choice in the Learning section is accepted. A feed card of type `class` is a post with an optional link. It is not an LMS course.
+Phase A and Phase B are built. Do not build phase C, the report button, in-dashboard notifications, or the Submit-to-KC library queue until those open questions are answered, and do not build org-scoped LMS classes until the host-gate choice in the Learning section is accepted. A feed card of type `class` is a post with an optional link. It is not an LMS course.
 
 Scale for all of it: hundreds of orgs and tens of thousands of members. Lists are paged on the server, the same way org member lists already are. Feeds use a cursor, the same idea as `GET /api/portal/org/activity` (`id` descending, limit capped), but ordered by `published_at` then `id` so a new post cannot be skipped or repeated. Do not use OFFSET on the feed. Do not write one feed row per member. Do not put Amen clicks in `activities`.
 
@@ -152,8 +152,8 @@ Indexes the new tables need, in addition to the Home Org indexes that already ex
 
 - Follows: unique `(contact_id, organization_id)`, and `(organization_id)` so the follower count does not scan members.
 - Posts: `(organization_id, published_at, id)` and a global-scope key on `(scope, published_at, id)`. The member query is “this home org, these followed org ids, and KC global”, not a join of every member to every post.
-- Comments and reports: `(post_id, id)` and `(organization_id, status, id)`.
-- Amens: unique `(post_id, contact_id)`.
+- Comments: `(post_id, status, created_at, id)` and `(organization_id, status, created_at, id)`. Reports are not built.
+- Amens: unique `(post_id, user_id)`.
 - Submissions and the org queue: `(organization_id, status, id)` plus `(status, id)` for the KC-wide queue.
 - Notifications: `(user_id, id)`.
 
@@ -198,7 +198,7 @@ Member feed: `GET /api/portal/feed?type=&cursor=&limit=` mixes the Home Org’s 
 
 Follow: `GET /api/portal/follows`, `POST /api/portal/follows` `{ slug }`, `DELETE /api/portal/follows/:slug`. Public active Kingdom Partners only. Refuses the member’s own Home Org. Does not write `contacts.home_org_id` or `home_org_history`. The org sees `follower_count` only. The member’s follow list is name, slug, city, and logo. Buttons are on the public Sponsors card (slug read from `signup_path`) and on the member portal. A logged-out visitor does not call the follow API. View-as cannot follow.
 
-Org posts: `GET|POST /api/portal/org/posts`, `PATCH /api/portal/org/posts/:id`, `POST /api/portal/org/posts/image`. The org id comes from the portal user’s link. An org admin (explicit, or the designated card editor when no role row exists) publishes immediately. An explicit viewer cannot post, including a designated card editor who was set to viewer. Viewers can read the org’s list, including unpublished and hidden status. Image: JPEG, PNG, WEBP, GIF, 8 MB, magic-byte check, stored in `media_files`. The post’s `image_url` must be one of those files. Link is http(s) or a site path. PDF is not accepted on these posts. Video is a link.
+Org posts: `GET|POST /api/portal/org/posts`, `PATCH /api/portal/org/posts/:id`, `POST /api/portal/org/posts/image`. The org id comes from the portal user’s link. An org admin (explicit, or the designated card editor when no role row exists) publishes immediately. Phase A shipped viewers as read-only. Phase B lets a viewer-role org user submit posts (see Phase B). A designated card editor who was set to viewer does not become an org admin. Viewers can read the org’s list, including unpublished and hidden status. Image: JPEG, PNG, WEBP, GIF, 8 MB, magic-byte check, stored in `media_files`. The post’s `image_url` must be one of those files. Link is http(s) or a site path. PDF is not accepted on these posts. Video is a link.
 
 KC staff: `GET /api/partners/posts` (`partners.read`), `POST /api/partners/posts` and `PATCH /api/partners/posts/:id` for global posts (`partners.write`), `POST /api/partners/posts/:id/hide` `{ hidden }` for any post. Hide and unhide call `logActivity` with `entity_type` `org_post`, `required: true`. Unhide restores the org’s published state. Hide does not change `published_at`. Republish sets `published_at` to now.
 
@@ -229,33 +229,33 @@ Role effects:
 | Member | One Home Org. May follow other public orgs. Feed is the sponsor, followed public orgs, and KC global posts. Follow grants no credit and no access to that org’s members, reports, or card editor. |
 | Donor-only | May follow public orgs. No Home Org feed when `home_org_id` is null. `GET /api/portal/org` stays 403. |
 
-### Phase B — interactions and per-org moderation
+### Phase B — interactions and per-org moderation (shipped)
 
-Reuse:
+Migration `005_org_feed_interactions`. Tables `org_post_amens` (unique `post_id, user_id`), `org_post_comments`, `prayer_requests`, `org_moderation_settings`, and `kc_feed_settings`. `org_posts` gains nullable `moderation_status`, `moderation_note`, `reviewed_by`, and `reviewed_at`. `activities.entity_type` adds `org_comment` and `prayer_request`. No drops. Flag off: these routes return 404.
 
-- Org admin vs viewer from `org_portal_roles` and the designated card editor rule. The card-editor exception stays about the public card. It does not become a content admin by itself.
-- `logActivity(..., required: true)` for queue decisions, hides, and settings changes.
-- The session org id, never a client-supplied org id, on the org queue.
+Times stay UTC on the server and are returned as ISO strings with `Z`. The portal and admin screens show America/Chicago, for example `Dec 14, 2026, 5:30 PM CT`. A post link is clickable only for `http` and `https` (`rel="noopener noreferrer"`, new tab).
 
-New:
+Amen: one per member per post, toggled. The feed returns `amen_count` and `amened` from one grouped query per page. Amen clicks are not written to `activities`.
 
-- Amen: one per member per post.
-- Comments on a post.
-- Member prayer requests, separate from an org-authored prayer post. Default audience is the Home Org, not followers and not the KC library. The member can instead share it to that org’s feed. Sharing still does not leave the org.
-- Report on a post or comment. The report is a queue row. It does not hide the item by itself.
-- `org_moderation_settings`, one row per org. Three switches, each auto-publish or needs approval: member comments, member prayer requests, posts by viewer-role staff. Defaults: comments auto, prayers approval, viewer posts auto. Missing row means those defaults.
-- Org admin queue for items waiting on that org. KC hide sits above an approval: a hidden item stays off the member feed even if the org approved it. KC library submissions ignore these switches and always wait for KC staff.
-- In-dashboard notifications only. New rows for the recipient. No email and no SMS from this work. The public site does not render this feed.
+Comments: plain text, tags stripped, 1000 characters. The author can delete their own. The post shows the latest comments with the author’s display name and Central time, then Show more. Published comments are visible to anyone who can see the post. The author also sees their own pending or rejected comment. A comment on a followed org’s post is moderated by that org. That org’s queue has the display name and the text. It does not receive email, phone, or a contact or user id. Comments on Kingdom Connections posts use `kc_feed_settings.comment_mode` (default auto) and are not in any org queue.
+
+Prayer requests go to the member’s Home Org. No Home Org returns `You need a Home Org before you can submit a prayer request.` Org only (the default) is visible to that org’s admins and is not queued. Share to the org feed appears on the Home Org members’ feed after moderation, labeled as a prayer request. Followers do not see it. It is not a KC library item.
+
+Moderation settings, one row per org, edited by an org admin: member comments (default auto), shared prayer requests (default needs approval), posts by viewer-role org users (default auto). A missing row uses those defaults. Viewer-role users can create posts. They publish or wait on the queue. They cannot edit someone else’s post, open the queue, or change settings. An org admin, including a designated card editor with no explicit role row, still edits posts and the queue. KC hide stays off the member feed even after an org approval.
+
+The org Queue tab lists pending comments, shared prayer requests, and viewer posts for that org. Approve or reject (optional note), paged, and logged with `required: true`. KC staff can read the queue across orgs and approve or reject, and can hide or unhide any post, comment, or prayer request. Hide and unhide are logged (`org_comment_hidden`, `org_comment_unhidden`, `prayer_request_hidden`, `prayer_request_unhidden`, plus the Phase A post actions). View-as stays read-only.
+
+Not in this phase: the Report button, notifications, the Submit-to-KC library queue, Learning progress and badges, RSVPs, commission or $2-per-member math, and email or SMS.
 
 Role effects:
 
 | Role | Effect |
 | --- | --- |
-| KC staff | Moderate every org. Hide or restore, logged. See the report queue for every org. Cannot be blocked by an org setting. Library submissions stay on the KC queue only. |
-| Org admin | Settings for the three switches. Queue for their org: approve or reject comments, prayers, and viewer posts that the settings hold back. Moderate their own org’s content. Reports on their content land in their queue. No other org. |
-| Org viewer | Can post when the viewer-post switch is auto (the default), or the post waits on an org admin when it is set to approval. Cannot open the queue or change settings. |
-| Member | Amen, comment, and file a prayer request or a report. Comments appear immediately unless the org requires approval. Prayer requests wait unless the org switched them to auto. Notifications appear in the dashboard. |
-| Donor-only | Same interactions on KC global items and on orgs they follow, if the feed includes follows. No org queue. |
+| KC staff | Hide or restore any post, comment, or prayer request. The hide wins over an org approval and is logged. Read and decide the pending queue for every org. Set Kingdom Connections comment moderation. |
+| Org admin | The three moderation switches. Queue for their org only. See org-only prayer requests. Cannot open another org’s queue. |
+| Org viewer | Can submit a post. It is live, or it waits, based on the viewer-post switch (default auto). Cannot edit another author’s post, open the queue, or change settings. |
+| Member | Amen and comment on posts in their feed. Submit a prayer request to their Home Org, or see a clear message when they have none. See their own requests and status. |
+| Donor-only | Same interactions on Kingdom Connections posts and on orgs they follow. No org queue. No prayer request without a Home Org. |
 
 ### Phase C — Learning progress and RSVPs
 
@@ -284,10 +284,10 @@ Role effects:
 1. Followed orgs on the feed. Decided for Phase A: followed public orgs’ published posts are on the same feed, with a source label. Follow still gives no credit and no data access.
 2. Kingdom Direct and donor-only. Null `home_org_id` means no sponsor posts. This plan still lets that person follow public orgs and see KC global items. Confirm.
 3. Classes. Accept the host-side scope (side table, one cohort per Home Org, portal checks before the existing LMS calls), or leave classes out until a separate LMS project? The vendored module stays as it is either way.
-4. Org viewers. Phase A: viewers are read-only for posts. The designated card editor who was set to viewer does not gain content admin. Phase B still has the viewer-post switch (default auto-publish). That switch is not built.
+4. Org viewers. Decided in Phase B. A viewer-role org user can submit posts. The default is auto-publish. The org can switch that to needs approval. They cannot edit another person’s post, open the queue, or change settings. A designated card editor with no role row is still an org admin. An explicit viewer stays a viewer.
 5. Video. Phase A stores a video or course link on the post. Images are JPEG, PNG, WEBP, or GIF, 8 MB, magic-byte checked, and must already be a `media_files` URL. PDF is not accepted on these posts. Org authors do not get the LMS 1 GB video upload. A later phase can reopen PDF if the owner wants it.
-6. Prayer-request audience. “Org-only” here means Home Org members and that org’s admins, not followers and not the KC library. “Shared to the org feed” stays inside the org. KC staff can still see and hide it. Confirm.
-7. Who sees Amens and comments. This plan uses the same audience as the post. Confirm followers should see them on a followed org’s post.
+6. Prayer-request audience. Decided in Phase B. Org only is visible to org admins of the member’s Home Org, not to other members and not to followers. Share to the org feed shows it to Home Org members after moderation. It does not go to followers or the KC library. KC staff can still see and hide it.
+7. Who sees Amens and comments. Decided in Phase B. A member can Amen a post they can see, and can read published comments on that post (display name, text, and time). A followed org moderates comments on its posts and receives the display name and the text only. Email, phone, and contact or user ids are not sent to that org.
 8. RSVP. This plan reuses ticket registration on existing KC events. There is no second RSVP flag, and orgs do not create events in these phases. Confirm.
 9. Badges. This plan treats a completion badge as the existing certificate (issued at 100%), not a new badge catalog. Confirm.
 10. Which actions write an in-dashboard notification. Proposed: comment or Amen on your post, your prayer or viewer post approved or rejected, your library submission approved or rejected, your item hidden by KC, course completed. No email or SMS. Confirm the list.
