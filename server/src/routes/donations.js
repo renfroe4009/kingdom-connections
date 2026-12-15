@@ -594,6 +594,7 @@ router.post('/public/recurring', async (req, res, next) => {
       return res.status(402).json({ error: mapped?.pmsg || 'Your first gift could not be charged. Please try a different card.' });
     }
     await refreshInvoiceTotalsById(invoiceId);
+    await require('../services/commissionHooks').afterPaymentStatus(pay.insertId, 'captured');
 
     const [donIns] = await db.query(
       `INSERT INTO donations (contact_id, fund_id, payment_id, invoice_id, source, dedication_note, is_anonymous)
@@ -753,6 +754,7 @@ router.post('/public/recurring-saved', requireAuth, requirePortal, async (req, r
       return res.status(402).json({ error: mapped?.pmsg || 'Your first gift could not be charged. Please try a different card.' });
     }
     await refreshInvoiceTotalsById(invoiceId);
+    await require('../services/commissionHooks').afterPaymentStatus(pay.insertId, 'captured');
 
     const [donIns] = await db.query(
       `INSERT INTO donations (contact_id, fund_id, payment_id, invoice_id, source, dedication_note, is_anonymous)
@@ -907,6 +909,7 @@ router.post('/admin', requireAuth, requirePermission('donations.write'), async (
       }
     );
     const paymentId = pay.insertId;
+    await require('../services/commissionHooks').afterPaymentStatus(paymentId, 'captured');
 
     const [ins] = await db.query(
       `INSERT INTO donations

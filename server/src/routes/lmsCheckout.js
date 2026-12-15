@@ -276,6 +276,7 @@ router.post('/courses/:slug/signup', async (req, res, next) => {
       return res.status(402).json({ error: mapped?.pmsg || 'Your card could not be charged. Please try a different card.' });
     }
     await refreshInvoiceTotalsById(invoiceId);
+    await require('../services/commissionHooks').afterPaymentStatus(pay.insertId, 'captured');
 
     let subscriptionId = null;
     if (frequency === 'monthly') {
@@ -429,7 +430,7 @@ router.post('/courses/:slug/signup-saved', requireAuth, requirePortal, async (re
     const mapped = mapValorVaultChargeResponse(chargeJson);
     const captured = mapped?.status === 'captured';
     const receiptToken = crypto.randomBytes(32).toString('hex');
-    await db.query(
+    const [pay] = await db.query(
       `INSERT INTO payments
          (invoice_id, gateway, method, amount, currency, status,
           fee_amount, fee_label,
@@ -452,6 +453,7 @@ router.post('/courses/:slug/signup-saved', requireAuth, requirePortal, async (re
       return res.status(402).json({ error: mapped?.pmsg || 'Your card could not be charged. Please try a different card.' });
     }
     await refreshInvoiceTotalsById(invoiceId);
+    await require('../services/commissionHooks').afterPaymentStatus(pay.insertId, 'captured');
 
     let subscriptionId = null;
     if (frequency === 'monthly') {

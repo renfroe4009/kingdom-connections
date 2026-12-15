@@ -313,7 +313,7 @@ router.get('/org/reports', requireAuth, requirePortalUser, requireReady, require
       to: range ? req.query.to : null,
       attribution: 'current_home_org',
       coming_soon: reports.COMING_SOON,
-      note: 'Membership revenue is attributed by each member’s current Home Org. No sponsor share is calculated.',
+      note: 'Membership revenue is attributed by each member’s current Home Org. The 10% sponsor share is handled outside this app. The $2 commission statements are on Organization → Reporting → Commissions.',
     };
     if (reports.wantsCsv(req)) {
       const lines = [
@@ -347,6 +347,31 @@ router.get('/org/reports', requireAuth, requirePortalUser, requireReady, require
       return res.send(chunks.join('\n'));
     }
     res.json(payload);
+  } catch (err) { next(err); }
+});
+
+router.get('/org/commissions', requireAuth, requirePortalUser, requireReady, requireOrg, async (req, res, next) => {
+  try {
+    const commissions = require('../services/commissions');
+    const rules = require('../services/commissionRules');
+    const { page, pageSize, offset } = access.paging(req.query);
+    const data = await commissions.orgStatements(req.orgAccess.organizationId, { page, pageSize, offset });
+    if (reports.wantsCsv(req)) {
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="sponsor-commissions.csv"');
+      return res.send(rules.toCsv(data.rows, [
+        { label: 'Period', key: 'period' },
+        { label: 'Earned', value: (row) => rules.dollars(row.earned_cents) },
+        { label: 'Clawbacks', value: (row) => rules.dollars(row.clawback_cents) },
+        { label: 'Carried forward', value: (row) => rules.dollars(row.carried_forward_cents) },
+        { label: 'Net', value: (row) => rules.dollars(row.net_cents) },
+        { label: 'Paid', value: (row) => rules.dollars(row.paid_cents) },
+        { label: 'Net owed', value: (row) => rules.dollars(row.net_owed_cents) },
+        { label: 'Paid status', key: 'paid_status' },
+        { label: 'Paid on', key: 'paid_on' },
+      ]));
+    }
+    res.json(data);
   } catch (err) { next(err); }
 });
 

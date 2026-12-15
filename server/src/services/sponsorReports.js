@@ -222,8 +222,8 @@ function filterSponsorRows(rows, status) {
 const COMING_SOON = {
   key: 'member_year_credit',
   title: 'Automatic $2 per member per year',
-  status: 'coming_soon',
-  detail: 'This credit is a later phase. Kingdom Connections handles the sponsor share by hand. Nothing here is calculated or paid out.',
+  status: 'statements',
+  detail: 'Monthly $2 statements are in the Commissions section on this page. The 10% sponsor share stays manual, outside this app.',
 };
 
 module.exports = {

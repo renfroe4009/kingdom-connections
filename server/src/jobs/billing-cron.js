@@ -550,6 +550,7 @@ async function attemptAutoCharge({ source, entityType, invoiceId, amount }) {
       await tagInvoicePaymentAsDonation(pIns.insertId);
       await tagRecurringDonation({ source, entityType, paymentId: pIns.insertId, amount });
       await maybeSendReceiptEmail(pIns.insertId);
+      await require('../services/commissionHooks').afterPaymentStatus(pIns.insertId, 'captured');
     }
 
     await logActivity({
@@ -659,6 +660,7 @@ async function attemptAutoCharge({ source, entityType, invoiceId, amount }) {
       await tagInvoicePaymentAsDonation(pIns.insertId);
       await tagRecurringDonation({ source, entityType, paymentId: pIns.insertId, amount });
       await maybeSendReceiptEmail(pIns.insertId);
+      await require('../services/commissionHooks').afterPaymentStatus(pIns.insertId, 'captured');
     }
 
     await logActivity({

@@ -296,6 +296,11 @@ router.post('/public/signup', async (req, res, next) => {
     await ensureConstituentTag(contactId, 'Member');
     await notifyMembershipEvent('membership.started', contactId, { tierName: tier.name, amount });
     await attributeSignupIfPresent(contactId, body);
+    await db.query(
+      'UPDATE invoices SET subscription_id = :sid WHERE id = :id AND subscription_id IS NULL',
+      { sid: sub.insertId, id: invoiceId }
+    );
+    await require('../services/commissionHooks').afterPaymentStatus(pay.insertId, 'captured');
 
     res.status(201).json({ ok: true, subscriptionId: sub.insertId, receipt_token: receiptToken });
   } catch (err) { next(err); }
@@ -401,7 +406,7 @@ router.post('/public/signup-saved', requireAuth, requirePortal, async (req, res,
     const mapped = mapValorVaultChargeResponse(chargeJson);
     const captured = mapped?.status === 'captured';
     const receiptToken = crypto.randomBytes(32).toString('hex');
-    await db.query(
+    const [pay] = await db.query(
       `INSERT INTO payments
          (invoice_id, gateway, method, amount, currency, status,
           fee_amount, fee_label,
@@ -448,6 +453,11 @@ router.post('/public/signup-saved', requireAuth, requirePortal, async (req, res,
     await ensureConstituentTag(contactId, 'Member');
     await notifyMembershipEvent('membership.started', contactId, { tierName: tier.name, amount });
     await attributeSignupIfPresent(contactId, body);
+    await db.query(
+      'UPDATE invoices SET subscription_id = :sid WHERE id = :id AND subscription_id IS NULL',
+      { sid: sub.insertId, id: invoiceId }
+    );
+    await require('../services/commissionHooks').afterPaymentStatus(pay.insertId, 'captured');
 
     res.status(201).json({ ok: true, subscriptionId: sub.insertId, receipt_token: receiptToken });
   } catch (err) { next(err); }

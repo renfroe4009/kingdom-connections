@@ -16,8 +16,9 @@ const orgFeedFollows = require('./004_org_feed_follows');
 const orgFeedInteractions = require('./005_org_feed_interactions');
 const orgFeedLearning = require('./006_org_feed_learning');
 const orgFeedModeration = require('./007_org_feed_moderation');
+const commissions = require('./008_commissions');
 
-const MIGRATIONS = [foundation, sponsorDirectory, orgPortalSponsors, orgFeedFollows, orgFeedInteractions, orgFeedLearning, orgFeedModeration];
+const MIGRATIONS = [foundation, sponsorDirectory, orgPortalSponsors, orgFeedFollows, orgFeedInteractions, orgFeedLearning, orgFeedModeration, commissions];
 
 async function ensureMigrationsTable(db) {
   await db.query(

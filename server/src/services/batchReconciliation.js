@@ -162,6 +162,19 @@ async function applySettledTxn({ runId, gateway, txn }) {
       amount: typeof txn.amount === 'number' ? txn.amount : null,
     });
 
+  if (newStatus === 'refunded' || newStatus === 'voided') {
+    await db.query(
+      `UPDATE payments
+          SET refunded_at = CASE WHEN :status = 'refunded' THEN COALESCE(refunded_at, NOW()) ELSE refunded_at END,
+              voided_at = CASE WHEN :status = 'voided' THEN COALESCE(voided_at, NOW()) ELSE voided_at END
+        WHERE id = :id`,
+      { status: newStatus, id: row.id }
+    );
+  }
+  if (newStatus === 'captured' || newStatus === 'refunded' || newStatus === 'voided') {
+    await require('../services/commissionHooks').afterPaymentStatus(row.id, newStatus);
+  }
+
   return { matched: true, paymentId: row.id, invoiceId: row.invoice_id, statusBefore: row.status, statusAfter: newStatus };
 }
 

@@ -157,6 +157,7 @@ export default function PortalOrganization() {
   const [filters, setFilters] = useState({ q: '', status: '', page: 1 });
   const [range, setRange] = useState(defaultRange);
   const [report, setReport] = useState(null);
+  const [commissions, setCommissions] = useState(null);
   const [description, setDescription] = useState('');
   const [users, setUsers] = useState([]);
   const [canManage, setCanManage] = useState(false);
@@ -189,6 +190,9 @@ export default function PortalOrganization() {
     api.get('/portal/org/reports', { params: range })
       .then(({ data }) => { if (!cancelled) setReport(data); })
       .catch((error) => { if (!cancelled) setErr(parseApiError(error)); });
+    api.get('/portal/org/commissions', { params: { page: 1, pageSize: 24 } })
+      .then(({ data }) => { if (!cancelled) setCommissions(data); })
+      .catch((error) => { if (!cancelled) setErr(parseApiError(error, 'Could not load commission statements')); });
     return () => { cancelled = true; };
   }, [org, tab, range]);
 
@@ -395,11 +399,36 @@ export default function PortalOrganization() {
                 ) : <p className="mb-0 text-muted">Choose a date range.</p>}
               </div></div>
             </div>
-            <div className="col-lg-6">
-              <div className="card h-100 border-warning"><div className="card-body">
-                <div className="badge bg-warning text-dark mb-2">Coming soon</div>
-                <h6 className="mb-1">{report?.coming_soon?.title || 'Automatic $2 per member per year'}</h6>
-                <p className="small mb-0">{report?.coming_soon?.detail || 'This credit is a later phase and is not calculated here.'}</p>
+            <div className="col-12">
+              <div className="card"><div className="card-body">
+                <div className="d-flex flex-wrap justify-content-between gap-2">
+                  <h6 className="mb-1">Commissions</h6>
+                  <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => downloadCsv('/portal/org/commissions', { page: 1, pageSize: 100 }, 'sponsor-commissions.csv')}>CSV</button>
+                </div>
+                <p className="small text-muted">$2 per member per membership year that Kingdom Connections owes this organization. Amounts and paid status only.</p>
+                <table className="table table-sm mb-2">
+                  <thead>
+                    <tr>
+                      <th>Month</th><th className="text-end">Earned</th><th className="text-end">Clawbacks</th>
+                      <th className="text-end">Carried forward</th><th className="text-end">Net owed</th><th>Paid</th><th>Paid on</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(commissions?.rows || []).map((row) => (
+                      <tr key={row.period}>
+                        <td>{row.period}</td>
+                        <td className="text-end">{money(row.earned_cents / 100)}</td>
+                        <td className="text-end">{money(row.clawback_cents / 100)}</td>
+                        <td className="text-end">{money(row.carried_forward_cents / 100)}</td>
+                        <td className="text-end">{money(row.net_owed_cents / 100)}</td>
+                        <td>{row.paid_status}</td>
+                        <td>{row.paid_on || '—'}</td>
+                      </tr>
+                    ))}
+                    {!commissions?.rows?.length && <tr><td colSpan="7" className="text-muted">No approved statement yet.</td></tr>}
+                  </tbody>
+                </table>
+                <p className="small mb-0">{commissions?.ten_percent?.title}: {commissions?.ten_percent?.detail || 'Handled by Kingdom Connections outside this app.'}</p>
               </div></div>
             </div>
           </div>

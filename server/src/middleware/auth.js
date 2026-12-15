@@ -258,6 +258,39 @@ function verifyMfaPendingToken(token) {
 // it would itself demand the MFA enrollment it's trying to disable). Same
 // permission check as requirePermission, deliberately without the MFA
 // block.
+function requireAnyPermission(...needed) {
+  return async (req, res, next) => {
+    try {
+      if (!req.user) return res.status(401).json({ error: 'Unauthenticated' });
+      const isAdmin = req.user.roles?.includes('admin');
+      if (!isAdmin) {
+        const have = new Set(req.user.permissions || []);
+        if (!needed.some((perm) => have.has(perm))) {
+          logActivity({
+            userId: req.user.id, entityType: 'user', entityId: req.user.id, action: 'permission_denied',
+            description: `${req.user.email} denied ${req.method} ${req.originalUrl} (missing any of: ${needed.join(', ')})`,
+          }).catch(() => {});
+          return res.status(403).json({ error: 'Forbidden', required: needed });
+        }
+      }
+      if (permissionsRequireMfa(needed)) {
+        if (await isMfaEnabledOrgWide()) {
+          const status = await getMfaStatus(req.user.id);
+          if (!status.enrolled) {
+            return res.status(403).json({
+              error: 'Two-factor authentication is required for this action. Set it up under Settings → Security.',
+              mfa_setup_required: true,
+            });
+          }
+        }
+      }
+      next();
+    } catch (err) {
+      next(err);
+    }
+  };
+}
+
 function requirePermissionNoMfaGate(...needed) {
   return (req, res, next) => {
     if (!req.user) return res.status(401).json({ error: 'Unauthenticated' });
@@ -272,5 +305,5 @@ function requirePermissionNoMfaGate(...needed) {
 
 module.exports = {
   signToken, signMfaPendingToken, verifyMfaPendingToken,
-  requireAuth, tryAuth, requirePermission, requirePermissionNoMfaGate,
+  requireAuth, tryAuth, requirePermission, requireAnyPermission, requirePermissionNoMfaGate,
 };

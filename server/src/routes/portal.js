@@ -1404,6 +1404,9 @@ router.post('/invoices/:id/pay-saved', async (req, res, next) => {
     // every other payment-capture path.
     await tagInvoicePaymentAsDonation(paymentId);
     await maybeSendReceiptEmail(paymentId);
+    if (chargeStatus === 'captured' || chargeStatus === 'refunded' || chargeStatus === 'voided') {
+      await require('../services/commissionHooks').afterPaymentStatus(paymentId, chargeStatus);
+    }
 
     res.json({ ok: true, paymentId, txnId, status: chargeStatus, balance_due: newBalance });
   } catch (err) { next(err); }

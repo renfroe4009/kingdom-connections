@@ -2,7 +2,7 @@
 
 There is one customer portal (`/portal`). Kingdom Partner tools are an extra **Organization** section on that portal. They are not a second login. Staff keep the admin app (`/admin`). `feature.home_org` off hides the new screens and returns 404 from the new write and report endpoints.
 
-Phase A (member feed and follow), Phase B (amens, comments, prayer requests, moderation), Phase C (class progress, badges, and event RSVPs), and Round 9 (reports, in-dashboard notifications, Submit-to-KC, and a host-side LMS org-only check) are built. Do not rewrite the vendored LMS to be per-org. The full cohort project (one cohort per Home Org, seat sync, org authoring) is not built. See `docs/LEARNING-REPORT.md`.
+Phase A (member feed and follow), Phase B (amens, comments, prayer requests, moderation), Phase C (class progress, badges, and event RSVPs), Round 9 (reports, in-dashboard notifications, Submit-to-KC, and a host-side LMS org-only check), and Round 10 (the $2 sponsor commission) are built. Do not rewrite the vendored LMS to be per-org. The full cohort project (one cohort per Home Org, seat sync, org authoring) is not built. See `docs/LEARNING-REPORT.md`. The $2 rules are in `docs/COMMISSIONS.md`. The 10% sponsor share is still outside the app.
 
 Two different organization links exist on a contact:
 
@@ -17,12 +17,13 @@ A portal user is `users.contact_id` plus the portal role. Their org tools use th
 
 Role `admin`. `can()` and `requirePermission` both treat admin as allowed. View-as also checks the admin role itself.
 
-Dashboard: `/admin/dashboard` (nonprofit or sales preference). Fundraising is the top-nav **Fundraising** module. **Sponsors** (`/admin/fundraising/sponsors`) and **Posts** (`/admin/fundraising/feed`) are both a tab on that module and a left-sidebar item under Fundraising. Each needs `partners.read` and the flag. The sidebar link is active only on that exact route. Portal Users stays in the user menu (Settings), not the Fundraising sidebar. View-as is a button, not a page.
+Dashboard: `/admin/dashboard` (nonprofit or sales preference). Fundraising is the top-nav **Fundraising** module. **Sponsors** (`/admin/fundraising/sponsors`) and **Posts** (`/admin/fundraising/feed`) are both a tab on that module and a left-sidebar item under Fundraising. Each needs `partners.read` and the flag. **Commissions** (`/admin/fundraising/commissions`) is the same kind of tab and sidebar item. It needs `commissions.manage` or `commissions.approve`, and the flag. The sidebar link is active only on that exact route. Portal Users stays in the user menu (Settings), not the Fundraising sidebar. View-as is a button, not a page.
 
 What they can do:
 
 - Open every Kingdom Partner: name, status, public, default, member count, link to the organization page.
-- Run the three read-only reports and export CSV. Membership revenue is gross, refunds, and net, attributed by each member’s current Home Org. No share or payout is calculated.
+- Run the three read-only sponsor reports and export CSV. Membership revenue is gross, refunds, and net, attributed by each member’s current Home Org. Those three reports do not calculate the $2 or the 10% share.
+- Draft, approve, export, and mark paid the monthly $2 commission close. Preview payout does not send money. See `docs/COMMISSIONS.md`. Paying the sponsor is still outside the app.
 - Edit the Kingdom Partner card, including who may edit the public card and each linked portal user’s org role (`admin` or `viewer`).
 - Link or unlink a portal user to an organization at Settings → Portal Users. That updates `contacts.organization_id` only, and the portal user must already have a contact.
 - **View as user** on Portal Users, a contact, and an organization. Permission `portal.impersonate`. 15-minute read-only portal session. Banner: Viewing as &lt;name&gt; - Exit.
@@ -31,6 +32,7 @@ What they can do:
 Data:
 
 - `GET /api/partners/sponsors`, `GET /api/partners/reports/members`, `GET /api/partners/reports/signups`, `GET /api/partners/reports/revenue`
+- `GET` and `POST /api/commissions/closes`, `POST /api/commissions/closes/:id/approve`, `POST /api/commissions/closes/:id/payments`, `GET /api/commissions/reports/statement` (and the other `/api/commissions/reports/*` paths)
 - `GET` and `PUT /api/partners/:organizationId` and `PUT /api/partners/:organizationId/portal-users/:userId`
 - `GET /api/portal/admin/users`, `PATCH /api/portal/admin/users/:id/organization`
 - `POST /api/portal/admin/view-as/:userId`, `POST /api/portal/view-as/stop`
@@ -48,14 +50,14 @@ Dashboard: the normal portal dashboard, plus a Sponsor summary, plus **Organizat
 What they can do:
 
 - See members whose Home Org is this org (name, email, phone, tier, status, join date, renewal date). Search, filter, CSV. Copy the sign-up link. They cannot create a paid membership or take a payment.
-- See reports: members by status and tier, new and lapsed by month, sign-ups via their links, membership gross / refunds / net for a date range, CSV. The $2 per member per year credit is labeled coming soon and is not calculated.
+- See reports: members by status and tier, new and lapsed by month, sign-ups via their links, membership gross / refunds / net for a date range, CSV. Organization → Reporting → Commissions lists this org’s monthly $2 statements and paid status. Amounts only. No bank data. The 10% share stays labeled manual, outside the app.
 - Edit only the public logo and short description. The preview matches the directory card. Saves are public immediately and logged as `partner_card_updated`.
 - Copy sign-up links. They cannot create links.
 - Set other linked portal users to org admin or viewer.
 
 The server ignores any organization id in the request. Other orgs’ members are not returned. Banking and payment details are not in these payloads.
 
-Data: `GET /api/portal/org`, `/org/members`, `/org/reports`, `/org/activity`, `/org/users`; `PATCH /api/portal/org/card`; `POST /api/portal/org/card/logo`; `PUT /api/portal/org/users/:userId`.
+Data: `GET /api/portal/org`, `/org/members`, `/org/reports`, `/org/commissions`, `/org/activity`, `/org/users`; `PATCH /api/portal/org/card`; `POST /api/portal/org/card/logo`; `PUT /api/portal/org/users/:userId`.
 
 ## Org viewer
 
@@ -86,7 +88,7 @@ A donor who is not a portal user has no dashboard. Staff see them on the contact
 - The member list is Home Org contacts. A contact can appear before they have a paid membership, with tier and status blank.
 - Public sponsor search is capped at 500. Staff and org lists are paged on the server. The org activity feed uses a cursor (`id` descending).
 - View-as masks payment JSON. The normal portal session still receives the fields those endpoints already return (last 4 and expiry on saved methods). Full account numbers are not added by this work.
-- The 10% sponsor share and the $2 per member per year credit are outside the app.
+- The 10% sponsor share is outside the app. The $2 credit is calculated in Round 10. Paying it is a CSV plus “marked paid,” not a transfer inside the app.
 
 ## How Learning works today
 
@@ -248,7 +250,7 @@ Moderation settings, one row per org, edited by an org admin: member comments (d
 
 The org Queue tab lists pending comments, shared prayer requests, and viewer posts for that org. Approve or reject (optional note), paged, and logged with `required: true`. KC staff can read the queue across orgs and approve or reject, and can hide or unhide any post, comment, or prayer request. Hide and unhide are logged (`org_comment_hidden`, `org_comment_unhidden`, `prayer_request_hidden`, `prayer_request_unhidden`, plus the Phase A post actions). View-as stays read-only.
 
-Not in this phase: the Report button, notifications, the Submit-to-KC library queue, Learning progress and badges, RSVPs, commission or $2-per-member math, and email or SMS.
+Not in this phase: the Report button, notifications, the Submit-to-KC library queue, Learning progress and badges, RSVPs, and email or SMS. The $2 commission was added in Round 10 (`docs/COMMISSIONS.md`).
 
 Role effects:
 
@@ -310,6 +312,22 @@ Role effects:
 | Member | Report a post, comment, or shared prayer they can see. Bell for decisions, comments on their org posts, RSVPs on their events, and badges. |
 | Donor-only | Same report and bell on Kingdom Connections items and on orgs they follow. No org queue and no library submit. |
 
+### Round 10 — $2 sponsor commission
+
+Built. Client `2.10.0`. Migration `008_commissions`. Full rules and the open questions for Steve are in `docs/COMMISSIONS.md`.
+
+The $2 is owed by Kingdom Connections to the sponsor, once per membership year. Kingdom Direct earns nothing. A commission error does not fail a payment. Nothing in this round charges a card or calls a gateway. `commissions.payouts_enabled` stays false. The draft cron stays off unless `COMMISSIONS_CRON_ENABLED=1`.
+
+Role effects:
+
+| Role | Effect |
+| --- | --- |
+| KC staff | Fundraising → Commissions. Draft, export, mark paid (`commissions.manage`). Approve (`commissions.approve`). Admin has both. MFA required. |
+| Org admin | Organization → Reporting → Commissions. Own org’s statements and paid status only. |
+| Org viewer | Same read of that Commissions section. |
+| Member | No commission screen. Their paid membership can earn their sponsor $2. |
+| Donor-only | No commission screen. A donation does not earn the $2. |
+
 ## Open questions
 
 1. Followed orgs on the feed. Decided for Phase A: followed public orgs’ published posts are on the same feed, with a source label. Follow still gives no credit and no data access.
@@ -323,7 +341,7 @@ Role effects:
 9. Badges. Decided in Phase C. Completing a class post awards fixed badges in code: first class, five classes, and one per organization. They are not LMS certificates, and there is no badge editor. They stay if the member steps back.
 10. In-dashboard notifications. Built in Round 9, in the app only (no email, SMS, or push). A pending comment, prayer request, or viewer post approved or rejected (the note is included); a new published comment on an org post you authored; a new RSVP on an event you authored (one unread row per event); a badge earned; a new org queue item, including a report, for that org’s admins; a new library submission and a new report for KC staff; and the library decision back to the submitting org admin. Amen clicks do not notify.
 11. Hide and unpublish. Org unpublish is the org’s switch. KC hide is separate and wins on the member feed. Each actor can reverse their own action. Both are logged. Confirm, including whether a KC edit-before-approve changes the org’s original post (this plan leaves the org post as the org wrote it and edits the global copy only).
-12. “Credited to the org” is the source label (org name and logo) on the KC library item. It is not the 10% share or the $2 credit. Confirm.
+12. “Credited to the org” is the source label (org name and logo) on the KC library item. It is not the 10% share and it is not the $2 commission. The $2 statement is separate (`docs/COMMISSIONS.md`). Confirm.
 13. A portal user does not follow their own Home Org. They cannot follow an org that is not public. Confirm.
 14. A report notifies the org queue and the KC queue and does not auto-hide. Confirm.
 

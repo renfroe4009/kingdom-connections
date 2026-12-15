@@ -490,6 +490,7 @@ async function finalizeAfterCharge(ctx, mapped, d) {
       "UPDATE invoices SET amount_paid = :total, balance_due = 0, status = 'paid', paid_at = NOW() WHERE id = :id",
       { id: invoiceId, total }
     );
+    await require('../services/commissionHooks').afterPaymentStatus(paymentId, 'captured');
   }
 
   await db.query(

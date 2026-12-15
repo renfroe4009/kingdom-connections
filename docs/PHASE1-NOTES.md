@@ -1,6 +1,6 @@
 # Phase 1 — Home Org and Kingdom Partners
 
-Phase 1 adds a Home Org on each contact, a Kingdom Partner profile on an organization, an append-only history of Home Org changes, signup links, admin assignment (contact, bulk, CSV), automatic `Partner: <name>` tags, a Members Sponsor column, and a feature flag. It does not add commissions, membership-year crediting, sponsor stamping on subscriptions, grants, or channels. There is no separate partner login. Kingdom Partner tools are a section of the existing customer portal when the portal user’s contact is linked to that organization.
+Phase 1 adds a Home Org on each contact, a Kingdom Partner profile on an organization, an append-only history of Home Org changes, signup links, admin assignment (contact, bulk, CSV), automatic `Partner: <name>` tags, a Members Sponsor column, and a feature flag. Phase 1 itself does not add commissions, membership-year crediting, sponsor stamping on subscriptions, grants, or channels. Round 10 (client `2.10.0`) adds the $2 sponsor commission, membership years, and the sponsor stamp on subscriptions. See `docs/COMMISSIONS.md`. Grants, channels, and the 10% sponsor share are still not built. There is no separate partner login. Kingdom Partner tools are a section of the existing customer portal when the portal user’s contact is linked to that organization.
 
 `contacts.organization_id` is unchanged. It is still the billing / portal / mobile organization. Home Org is `contacts.home_org_id`. Null means Kingdom Direct.
 
@@ -207,6 +207,7 @@ node tests/org-feed.test.js          # follow, feed, hide, flag off, ended spons
 node tests/org-feed-phase-b.test.js  # amens, comments, prayers, moderation
 node tests/org-feed-phase-c.test.js  # progress, badges, RSVPs, org isolation
 node tests/org-feed-phase-d.test.js  # reports, notifications, library, LMS check, view-as
+node tests/commissions.test.js       # $2 year, clawback, close, org isolation, payout flag off
 node tests/org-portal.test.js        # portal picker builder, reports, card edit, view-as
 node tests/invoices.test.js          # existing invoice tests
 node scripts/check-sql-safety.js
@@ -292,7 +293,7 @@ Who may edit the public card: `partner_profiles.card_editor_contact_id`, or `pri
 
 Portal card saves accept only `public_description` and `logo_url`. Any other field is a 400. The logo upload allows JPEG, PNG, WEBP, and GIF up to 2 MB, checks the file bytes, and stores the file the same way as other media (`media_files` plus the storage driver). Description is plain text, tags stripped, 500 characters. Each save writes `partner_card_updated`.
 
-Member lists are contacts whose Home Org is this org. They show name, email, phone, tier, status, join date, and renewal date. They do not include card or bank numbers. Adding a member is copying the partner sign-up link. Reports attribute membership money by the member’s current Home Org and do not calculate a share. The `$2 per member per year` line is a labeled coming-soon slot with no amount.
+Member lists are contacts whose Home Org is this org. They show name, email, phone, tier, status, join date, and renewal date. They do not include card or bank numbers. Adding a member is copying the partner sign-up link. The older reports still attribute membership money by the member’s current Home Org and do not calculate a share. Organization → Reporting → Commissions shows this org’s monthly $2 statements (amounts and paid status only). See `docs/COMMISSIONS.md`. The 10% share stays manual.
 
 Staff reports live on Fundraising → Sponsors. `?format=csv` on each report. Revenue is gross (captured and refunded membership payments), refunds (`refund_amount`, or the full amount when a refunded row has none), and net. Failed, voided, and pending payments are excluded. New sign-ups are `home_org_history` rows that set a sponsor in the date range.
 
@@ -302,8 +303,8 @@ View-as is separate from staff **Impersonate** (`users.impersonate`), which can 
 
 Not built, and no tables were added for them:
 
-- Commissions, a 10% sponsor share, payouts, and the automatic $2 per member per year. Staff and sponsors work the share out by hand. The portal only labels that credit as coming soon.
-- Sponsor columns on subscriptions, grants, channels, a separate partner login, LMS cohorts
+- The 10% sponsor share and org grants. Staff still work the 10% share out by hand. The $2 commission is built in Round 10 (`docs/COMMISSIONS.md`). Paying that $2 is a CSV plus “marked paid,” not a gateway transfer.
+- Grants, channels, a separate partner login, LMS cohorts. Round 10 adds nullable `subscriptions.sponsor_org_id`, `sponsor_locked_at`, and `sponsor_source`.
 - Partner invite email. Join-form and portal-register sponsor choice use `self_select` or `default_org`. There is still no picker on a contact’s own profile.
 - Creating sign-up links stays on the staff Kingdom Partner card. The org portal can copy them.
 - Organizations that are not Kingdom Partners keep today’s invoice and document portal. They do not get the member list.
@@ -459,6 +460,17 @@ An approved library item is a new global post. The source name stays Kingdom Con
 - Admin **Posts**: **Queue** → **Reports**, **Library** (edit, approve, reject), and on **Learning** the org-only course card. A credited post shows Kingdom Connections and “From &lt;Org&gt;”. The admin header bell shows for `partners.read`.
 
 The LMS org-only check is host-side. `server/vendor/kcc-lms` is unchanged. What is still not built is one cohort per Home Org, seat sync, and org authoring. See `docs/LEARNING-REPORT.md`.
+
+## Round 10 — $2 sponsor commission
+
+Client version is `2.10.0`. Migration `008_commissions` (runner name, idempotent, no drops, nullable sponsor columns and `payments.voided_at`). New tables: `membership_years`, `membership_events`, `commission_closes`, `commission_entries`, `commission_close_lines`, `commission_payments`, `commission_active_counts`, `commission_payout_dry_runs`. Permissions `commissions.manage` and `commissions.approve` (admin role, MFA required). `commissions.payouts_enabled` is inserted as false. Routes 404 until `feature.home_org` is on. The cron stays off unless `COMMISSIONS_CRON_ENABLED=1`.
+
+The $2 is a credit Kingdom Connections owes the sponsor, once per membership year, in America/Chicago. It is not a charge. Full rules, endpoints, and the open questions are in `docs/COMMISSIONS.md`. The 10% share is still outside the app.
+
+### Where to click (flag on, after migration 008)
+
+- Admin Fundraising sidebar and Fundraising tabs: **Commissions** (`/admin/fundraising/commissions`). Draft a Central month, approve, export CSV, mark paid, preview payout (no money moves).
+- Portal **Organization** → **Reporting** → **Commissions**. That org’s statements only.
 
 ## Not changed in these phases
 

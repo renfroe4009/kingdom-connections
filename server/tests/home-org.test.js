@@ -530,14 +530,14 @@ async function run() {
   });
 
   await test('migration is idempotent and has no destructive SQL', async () => {
-    for (const file of ['001_home_org_foundation.js', '002_sponsor_directory.js', '003_org_portal_sponsors.js', '004_org_feed_follows.js', '005_org_feed_interactions.js', '006_org_feed_learning.js', '007_org_feed_moderation.js']) {
+    for (const file of ['001_home_org_foundation.js', '002_sponsor_directory.js', '003_org_portal_sponsors.js', '004_org_feed_follows.js', '005_org_feed_interactions.js', '006_org_feed_learning.js', '007_org_feed_moderation.js', '008_commissions.js']) {
       const src = fs.readFileSync(path.join(serverSrc, 'migrations', file), 'utf8');
       assert(!/DROP\s+TABLE/i.test(src), `${file} no drop table`);
       assert(!/\bTRUNCATE\b/i.test(src), `${file} no truncate`);
       assert(!/DELETE\s+FROM/i.test(src), `${file} no delete from`);
     }
     const db = { query: mockQuery };
-    const names = ['001_home_org_foundation', '002_sponsor_directory', '003_org_portal_sponsors', '004_org_feed_follows', '005_org_feed_interactions', '006_org_feed_learning', '007_org_feed_moderation'];
+    const names = ['001_home_org_foundation', '002_sponsor_directory', '003_org_portal_sponsors', '004_org_feed_follows', '005_org_feed_interactions', '006_org_feed_learning', '007_org_feed_moderation', '008_commissions'];
     const first = await applyMigrations(db, { log() {} });
     assertEq(first.applied, names, 'applied once');
     const second = await applyMigrations(db, { log() {} });

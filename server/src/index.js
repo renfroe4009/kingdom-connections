@@ -91,6 +91,7 @@ const checkoutRoutes      = require('./routes/checkout');
 const commerceSettingsRoutes = require('./routes/commerce-settings');
 const donationsRoutes     = require('./routes/donations');
 const membershipRoutes    = require('./routes/membership');
+const commissionsRoutes   = require('./routes/commissions');
 const lmsRoutes           = require('./routes/lms');
 const lmsCheckoutRoutes   = require('./routes/lmsCheckout');
 const eventsRoutes        = require('./routes/events');
@@ -102,6 +103,7 @@ const startBillingCron    = require('./jobs/billing-cron');
 const startAutomationsCron = require('./jobs/automations-cron');
 const startBatchReconCron = require('./jobs/batch-reconciliation-cron');
 const startYearEndStatementsCron = require('./jobs/year-end-statements-cron');
+const startCommissionsCron = require('./jobs/commissions-cron');
 const campaignScheduler   = require('./services/scheduler');
 const { seedSystemTemplates } = require('./services/templateSeeder');
 const { seed: seedKnowledgeBase } = require('./services/kbSeeder');
@@ -285,6 +287,7 @@ app.use('/api/checkout',      checkoutRoutes);
 app.use('/api/commerce-settings', commerceSettingsRoutes);
 app.use('/api/donations',     donationsRoutes);
 app.use('/api/membership',    membershipRoutes);
+app.use('/api/commissions',   commissionsRoutes);
 app.use('/api/lms',           lmsRoutes);
 // Separate mount, not nested under /api/lms — that router applies a blanket
 // requireAuth to every path under it, which would 401 these before they ever
@@ -336,6 +339,9 @@ app.listen(PORT, async () => {
   }
   if (process.env.PP_WEBHOOK_RETRY_CRON !== 'off') {
     startPpWebhookRetryCron();
+  }
+  if (process.env.COMMISSIONS_CRON_ENABLED === '1') {
+    startCommissionsCron();
   }
   seedSystemTemplates().catch((e) => console.error('[templates] seed error:', e.message));
   seedKnowledgeBase().catch((e) => console.error('[ai-kb] seed error:', e.message));

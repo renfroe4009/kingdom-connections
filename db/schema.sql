@@ -1505,6 +1505,7 @@ CREATE TABLE `payments` (
   `processor_response` json DEFAULT NULL,
   `received_at` datetime DEFAULT NULL,
   `refunded_at` datetime DEFAULT NULL,
+  `voided_at` datetime DEFAULT NULL,
   `refund_amount` decimal(14,2) DEFAULT NULL,
   `refund_txn_id` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `receipt_token` char(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
@@ -2017,6 +2018,9 @@ CREATE TABLE `subscriptions` (
   `vault_profile_id` int DEFAULT NULL,
   `fund_id` int unsigned DEFAULT NULL,
   `membership_tier_id` int unsigned DEFAULT NULL,
+  `sponsor_org_id` int unsigned DEFAULT NULL,
+  `sponsor_locked_at` datetime DEFAULT NULL,
+  `sponsor_source` enum('home_org','kingdom_direct','backfill') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   PRIMARY KEY (`id`),
   KEY `idx_sub_contact` (`contact_id`),
   KEY `idx_sub_org` (`organization_id`),
@@ -2027,12 +2031,14 @@ CREATE TABLE `subscriptions` (
   KEY `fk_subscriptions_fund` (`fund_id`),
   KEY `fk_subscriptions_tier` (`membership_tier_id`),
   KEY `idx_sub_membership_contact` (`membership_tier_id`,`contact_id`),
+  KEY `idx_sub_sponsor` (`sponsor_org_id`),
   CONSTRAINT `fk_sub_contact` FOREIGN KEY (`contact_id`) REFERENCES `contacts` (`id`) ON DELETE SET NULL,
   CONSTRAINT `fk_sub_org` FOREIGN KEY (`organization_id`) REFERENCES `organizations` (`id`) ON DELETE SET NULL,
   CONSTRAINT `fk_sub_owner` FOREIGN KEY (`owner_id`) REFERENCES `users` (`id`) ON DELETE SET NULL,
   CONSTRAINT `fk_subscriptions_fund` FOREIGN KEY (`fund_id`) REFERENCES `funds` (`id`) ON DELETE SET NULL,
   CONSTRAINT `fk_subscriptions_tier` FOREIGN KEY (`membership_tier_id`) REFERENCES `membership_tiers` (`id`) ON DELETE SET NULL,
-  CONSTRAINT `fk_subscriptions_vault` FOREIGN KEY (`vault_profile_id`) REFERENCES `vault_profiles` (`id`) ON DELETE SET NULL
+  CONSTRAINT `fk_subscriptions_vault` FOREIGN KEY (`vault_profile_id`) REFERENCES `vault_profiles` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_sub_sponsor` FOREIGN KEY (`sponsor_org_id`) REFERENCES `organizations` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 DROP TABLE IF EXISTS `tags`;
@@ -2793,7 +2799,225 @@ CREATE TABLE `lms_org_course_access` (
   CONSTRAINT `fk_lms_org_course_user` FOREIGN KEY (`created_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
-INSERT INTO `schema_migrations` (`name`) VALUES ('001_home_org_foundation'), ('002_sponsor_directory'), ('003_org_portal_sponsors'), ('004_org_feed_follows'), ('005_org_feed_interactions'), ('006_org_feed_learning'), ('007_org_feed_moderation');
+DROP TABLE IF EXISTS `membership_years`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `membership_years` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `contact_id` int unsigned NOT NULL,
+  `subscription_id` int unsigned NOT NULL,
+  `sponsor_org_id` int unsigned DEFAULT NULL,
+  `year_number` int unsigned NOT NULL,
+  `year_start` date NOT NULL,
+  `year_end` date NOT NULL,
+  `kind` enum('new','renewal') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `earned_at` datetime DEFAULT NULL,
+  `first_payment_id` int unsigned NOT NULL,
+  `excluded_reason` varchar(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_membership_years_contact_start` (`contact_id`,`year_start`),
+  UNIQUE KEY `uq_membership_years_contact_number` (`contact_id`,`year_number`),
+  KEY `idx_membership_years_sponsor_start` (`sponsor_org_id`,`year_start`),
+  KEY `idx_membership_years_kind_start` (`kind`,`year_start`),
+  KEY `idx_membership_years_first_payment` (`first_payment_id`),
+  CONSTRAINT `fk_membership_years_contact` FOREIGN KEY (`contact_id`) REFERENCES `contacts` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_membership_years_sub` FOREIGN KEY (`subscription_id`) REFERENCES `subscriptions` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_membership_years_sponsor` FOREIGN KEY (`sponsor_org_id`) REFERENCES `organizations` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_membership_years_payment` FOREIGN KEY (`first_payment_id`) REFERENCES `payments` (`id`) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `membership_events`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `membership_events` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `event_type` enum('payment','refund','chargeback','adjustment') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `payment_id` int unsigned NOT NULL,
+  `subscription_id` int unsigned DEFAULT NULL,
+  `membership_year_id` int unsigned DEFAULT NULL,
+  `contact_id` int unsigned DEFAULT NULL,
+  `tier_id` int unsigned DEFAULT NULL,
+  `sponsor_org_id` int unsigned DEFAULT NULL,
+  `gross_cents` int NOT NULL DEFAULT '0',
+  `occurred_at` datetime NOT NULL,
+  `backfilled` tinyint(1) NOT NULL DEFAULT '0',
+  `skip_reason` varchar(80) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_membership_events_payment_type` (`payment_id`,`event_type`),
+  KEY `idx_membership_events_year` (`membership_year_id`),
+  KEY `idx_membership_events_sponsor` (`sponsor_org_id`,`occurred_at`),
+  CONSTRAINT `fk_membership_events_payment` FOREIGN KEY (`payment_id`) REFERENCES `payments` (`id`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_membership_events_sub` FOREIGN KEY (`subscription_id`) REFERENCES `subscriptions` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_membership_events_year` FOREIGN KEY (`membership_year_id`) REFERENCES `membership_years` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_membership_events_contact` FOREIGN KEY (`contact_id`) REFERENCES `contacts` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_membership_events_sponsor` FOREIGN KEY (`sponsor_org_id`) REFERENCES `organizations` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `commission_closes`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `commission_closes` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `period` char(7) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `status` enum('draft','approved','exported') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'draft',
+  `totals_json` json DEFAULT NULL,
+  `created_by` int unsigned DEFAULT NULL,
+  `approved_by` int unsigned DEFAULT NULL,
+  `approved_at` datetime DEFAULT NULL,
+  `exported_at` datetime DEFAULT NULL,
+  `single_admin_warning` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_commission_closes_period` (`period`),
+  KEY `idx_commission_closes_status` (`status`,`period`),
+  CONSTRAINT `fk_commission_closes_creator` FOREIGN KEY (`created_by`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_commission_closes_approver` FOREIGN KEY (`approved_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `commission_entries`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `commission_entries` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `membership_year_id` int unsigned NOT NULL,
+  `sponsor_org_id` int unsigned NOT NULL,
+  `kind` enum('earned','clawback','adjustment') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `amount_cents` int NOT NULL,
+  `period` char(7) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `close_id` int unsigned DEFAULT NULL,
+  `payment_id` int unsigned DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `earned_year_key` int unsigned GENERATED ALWAYS AS (CASE WHEN `kind` = 'earned' THEN `membership_year_id` ELSE NULL END) STORED,
+  `clawback_year_key` int unsigned GENERATED ALWAYS AS (CASE WHEN `kind` = 'clawback' THEN `membership_year_id` ELSE NULL END) STORED,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_commission_entries_earned` (`earned_year_key`),
+  UNIQUE KEY `uq_commission_entries_clawback` (`clawback_year_key`),
+  KEY `idx_commission_entries_period_sponsor` (`period`,`sponsor_org_id`),
+  KEY `idx_commission_entries_sponsor_period` (`sponsor_org_id`,`period`),
+  KEY `idx_commission_entries_close` (`close_id`),
+  CONSTRAINT `fk_commission_entries_year` FOREIGN KEY (`membership_year_id`) REFERENCES `membership_years` (`id`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_commission_entries_sponsor` FOREIGN KEY (`sponsor_org_id`) REFERENCES `organizations` (`id`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_commission_entries_close` FOREIGN KEY (`close_id`) REFERENCES `commission_closes` (`id`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_commission_entries_payment` FOREIGN KEY (`payment_id`) REFERENCES `payments` (`id`) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `commission_close_lines`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `commission_close_lines` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `close_id` int unsigned NOT NULL,
+  `sponsor_org_id` int unsigned NOT NULL,
+  `earned_cents` int NOT NULL DEFAULT '0',
+  `clawback_cents` int NOT NULL DEFAULT '0',
+  `prior_unclosed_cents` int NOT NULL DEFAULT '0',
+  `carried_forward_cents` int NOT NULL DEFAULT '0',
+  `net_cents` int NOT NULL DEFAULT '0',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_commission_close_lines` (`close_id`,`sponsor_org_id`),
+  KEY `idx_commission_close_lines_sponsor` (`sponsor_org_id`,`close_id`),
+  CONSTRAINT `fk_commission_close_lines_close` FOREIGN KEY (`close_id`) REFERENCES `commission_closes` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_commission_close_lines_sponsor` FOREIGN KEY (`sponsor_org_id`) REFERENCES `organizations` (`id`) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `commission_payments`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `commission_payments` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `close_id` int unsigned NOT NULL,
+  `sponsor_org_id` int unsigned NOT NULL,
+  `amount_cents` int NOT NULL,
+  `paid_on` date NOT NULL,
+  `method` enum('check','ACH','other') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `reference` varchar(120) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `marked_by` int unsigned DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_commission_payments_close_sponsor` (`close_id`,`sponsor_org_id`),
+  KEY `idx_commission_payments_sponsor_paid` (`sponsor_org_id`,`paid_on`),
+  CONSTRAINT `fk_commission_payments_close` FOREIGN KEY (`close_id`) REFERENCES `commission_closes` (`id`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_commission_payments_sponsor` FOREIGN KEY (`sponsor_org_id`) REFERENCES `organizations` (`id`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_commission_payments_user` FOREIGN KEY (`marked_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `commission_active_counts`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `commission_active_counts` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `close_id` int unsigned NOT NULL,
+  `period` char(7) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `scope` enum('sponsor','kingdom_direct','total','tier') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `sponsor_org_id` int unsigned DEFAULT NULL,
+  `sponsor_name` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `tier_id` int unsigned DEFAULT NULL,
+  `tier_name` varchar(150) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `active_count` int unsigned NOT NULL DEFAULT '0',
+  PRIMARY KEY (`id`),
+  KEY `idx_commission_active_close` (`close_id`,`scope`),
+  KEY `idx_commission_active_period_sponsor` (`period`,`sponsor_org_id`),
+  CONSTRAINT `fk_commission_active_close` FOREIGN KEY (`close_id`) REFERENCES `commission_closes` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `commission_payout_dry_runs`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `commission_payout_dry_runs` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `close_id` int unsigned NOT NULL,
+  `actor_id` int unsigned DEFAULT NULL,
+  `payload_json` json NOT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_commission_payout_dry_close` (`close_id`,`created_at`),
+  CONSTRAINT `fk_commission_payout_dry_close` FOREIGN KEY (`close_id`) REFERENCES `commission_closes` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_commission_payout_dry_actor` FOREIGN KEY (`actor_id`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+DROP TRIGGER IF EXISTS `trg_membership_events_no_update`;
+CREATE TRIGGER `trg_membership_events_no_update`
+BEFORE UPDATE ON `membership_events`
+FOR EACH ROW
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'membership_events are append-only';
+
+DROP TRIGGER IF EXISTS `trg_membership_events_no_delete`;
+CREATE TRIGGER `trg_membership_events_no_delete`
+BEFORE DELETE ON `membership_events`
+FOR EACH ROW
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'membership_events are append-only';
+
+DROP TRIGGER IF EXISTS `trg_commission_entries_no_delete`;
+CREATE TRIGGER `trg_commission_entries_no_delete`
+BEFORE DELETE ON `commission_entries`
+FOR EACH ROW
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'commission_entries are append-only';
+
+DROP TRIGGER IF EXISTS `trg_commission_entries_no_update`;
+DELIMITER $$
+CREATE TRIGGER `trg_commission_entries_no_update`
+BEFORE UPDATE ON `commission_entries`
+FOR EACH ROW
+BEGIN
+  IF NOT (
+    OLD.membership_year_id <=> NEW.membership_year_id
+    AND OLD.sponsor_org_id <=> NEW.sponsor_org_id
+    AND OLD.kind <=> NEW.kind
+    AND OLD.amount_cents <=> NEW.amount_cents
+    AND OLD.period <=> NEW.period
+    AND OLD.payment_id <=> NEW.payment_id
+    AND OLD.created_at <=> NEW.created_at
+    AND (OLD.close_id IS NULL OR OLD.close_id <=> NEW.close_id)
+  ) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'commission_entries are append-only; only close_id may be set once';
+  END IF;
+END$$
+DELIMITER ;
+
+INSERT INTO `schema_migrations` (`name`) VALUES ('001_home_org_foundation'), ('002_sponsor_directory'), ('003_org_portal_sponsors'), ('004_org_feed_follows'), ('005_org_feed_interactions'), ('006_org_feed_learning'), ('007_org_feed_moderation'), ('008_commissions');
 
 /*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;
 

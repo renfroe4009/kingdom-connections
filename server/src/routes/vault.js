@@ -617,6 +617,9 @@ router.post('/charge-invoice', requirePermission('payments.write'), async (req, 
       action: 'payment_captured',
       description: `Charged saved ${profile.gateway} card ****${profile.last4 || '????'} — ${chargedAmount.toFixed(2)} — txn ${txnId || 'n/a'}`,
     });
+    if (chargeStatus === 'captured') {
+      await require('../services/commissionHooks').afterPaymentStatus(paymentId, 'captured');
+    }
 
     res.json({ ok: true, paymentId, txnId, status: chargeStatus, balance_due: newBalance });
   } catch (err) { next(err); }
