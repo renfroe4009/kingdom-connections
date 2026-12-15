@@ -42,6 +42,7 @@ const state = {
   activities: [],
   queries: [],
   tables: false,
+  missingLms: false,
   nextId: 100,
 };
 
@@ -71,6 +72,7 @@ function reset() {
   state.activities = [];
   state.queries = [];
   state.tables = false;
+  state.missingLms = false;
   state.nextId = 100;
   delete process.env.HOME_ORG_ENABLED;
 }
@@ -188,6 +190,12 @@ async function mockQuery(sql, params) {
   const s = norm(sql);
   const p = params && !Array.isArray(params) ? params : {};
   state.queries.push(s);
+  if (state.missingLms && /lms-(course-|access-list|access-grant|access-revoke|lesson-|quiz-|cohort-|org-access|org-only-ids)/.test(s)) {
+    const err = new Error("Table 'railway.lms_courses' doesn't exist");
+    err.code = 'ER_NO_SUCH_TABLE';
+    err.errno = 1146;
+    throw err;
+  }
   if (s.includes('round9-tables')) {
     return [state.tables ? ROUND9_TABLES.map((name) => ({ name })) : []];
   }
@@ -1355,6 +1363,90 @@ function actions() {
     assert(clientFiles.includes("can('partners.read')"), 'staff bell is for KC staff');
     assert(clientFiles.includes('Submit to Kingdom Connections'), 'submit button');
     assert(clientFiles.includes("['library', 'Library']"), 'library tab');
+  });
+
+  await test('missing LMS tables return an empty list instead of 500', async () => {
+    enableTables();
+    state.lmsAccess.push({ course_id: 'course-grace', organization_id: 10, name: 'Grace' });
+    seeAs(9, 10);
+    linkOrg('admin', 10);
+    const ready = await request(app).get('/api/portal/org/lms-access');
+    assertStatus(ready, 200, 'courses exist');
+    assertEq(ready.body.lms_available, true, 'lms is available');
+    assertEq(ready.body.rows.length, 1, 'granted course is listed');
+    assert(ready.body.courses.length > 0, 'picker has courses');
+
+    state.missingLms = true;
+    const portal = await request(app).get('/api/portal/org/lms-access');
+    assertStatus(portal, 200, 'portal lms-access missing tables');
+    assertEq(portal.body.lms_available, false, 'portal flag');
+    assertEq(portal.body.rows, [], 'portal rows empty');
+    assertEq(portal.body.courses, [], 'portal courses empty');
+    assert(!/Unknown column|ER_NO_SUCH_TABLE|lms_courses/.test(JSON.stringify(portal.body)), 'portal body hides the sql error');
+
+    staff();
+    const staffList = await request(app).get('/api/partners/lms-access').query({ organization_id: 10 });
+    assertStatus(staffList, 200, 'staff lms-access missing tables');
+    assertEq(staffList.body.lms_available, false, 'staff flag');
+    assertEq(staffList.body.rows, [], 'staff rows empty');
+    assertEq(staffList.body.courses, [], 'staff courses empty');
+
+    await lmsAccess.assertEnrollment({ contactId: 1006, courseId: 'course-grace' });
+    await lmsAccess.assertPublicCourse('course-grace');
+    await lmsAccess.assertSlug({ slug: 'grace-course', contactId: 1006 });
+    await lmsAccess.assertLesson({ lessonId: 'lesson-1', contactId: 1006 });
+    await lmsAccess.assertQuiz({ quizId: 'quiz-1', contactId: 1006 });
+    await lmsAccess.assertCohortEnrollment({ cohortId: 'cohort-1', contactId: 1006 });
+    const allowed = await lmsAccess.filterCourseIds(1006, ['course-grace', 'course-open']);
+    assertEq([...allowed].sort(), ['course-grace', 'course-open'], 'missing tables do not restrict');
+    const restricted = await lmsAccess.restrictedCourseIds();
+    assertEq(restricted.size, 0, 'missing tables have nothing to check');
+
+    const card = fs.readFileSync(path.join(ROOT, 'client/src/components/LmsOrgAccessCard.jsx'), 'utf8');
+    assert(card.includes("The Learning module isn't set up on this site yet"), 'settings panel explains the missing module');
+    assert(card.includes('lms_available === false'), 'panel reads the flag');
+  });
+
+  await test('non-numeric route ids return 400', async () => {
+    enableTables();
+    seeAs(9, 10);
+    linkOrg('admin', 10);
+    const bad = [
+      ['post', '/api/portal/org/queue/report/abc/dismiss'],
+      ['post', '/api/portal/org/queue/report/abc/hide'],
+      ['post', '/api/portal/org/queue/comment/nope/approve'],
+      ['post', '/api/portal/org/queue/prayer_request/1.5/reject'],
+      ['post', '/api/portal/org/queue/post/0/approve'],
+      ['post', '/api/partners/queue/comment/NaN/reject'],
+      ['post', '/api/partners/queue/report/abc/dismiss'],
+      ['post', '/api/partners/queue/report/abc/hide'],
+      ['post', '/api/partners/library/abc/approve'],
+      ['post', '/api/partners/library/abc/reject'],
+      ['post', '/api/portal/notifications/abc/read'],
+      ['post', '/api/partners/notifications/xyz/read'],
+      ['post', '/api/portal/posts/abc/amen'],
+      ['post', '/api/portal/posts/abc/progress'],
+      ['post', '/api/portal/posts/abc/rsvp'],
+      ['get', '/api/portal/posts/abc/comments'],
+      ['post', '/api/portal/posts/abc/comments'],
+      ['delete', '/api/portal/posts/12/comments/abc'],
+      ['post', '/api/portal/org/posts/abc/library'],
+      ['patch', '/api/portal/org/posts/1e2'],
+      ['post', '/api/partners/posts/abc/hide'],
+      ['post', '/api/partners/comments/abc/hide'],
+      ['post', '/api/partners/prayer-requests/-1/hide'],
+    ];
+    for (const [method, url] of bad) {
+      const res = method === 'get'
+        ? await request(app).get(url)
+        : await request(app)[method](url).send({ hidden: true, note: 'no', status: 'started', response: 'yes', body: 'hi', amened: true });
+      assertStatus(res, 400, url);
+      assertEq(res.body.error, 'Invalid id', url);
+      assert(!/Unknown column|NaN/.test(JSON.stringify(res.body)), `${url} hides sql`);
+    }
+    const numeric = await request(app).post('/api/portal/org/queue/report/15/dismiss').send({});
+    assertStatus(numeric, 404, 'a positive id is looked up');
+    assert(numeric.body.error !== 'Invalid id', 'numeric id is not rejected');
   });
 
   const failed = results.filter((row) => !row.ok);

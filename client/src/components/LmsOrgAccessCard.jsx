@@ -13,7 +13,11 @@ export default function LmsOrgAccessCard({ path, organizationId, readOnly, orgs 
   function load(nextOrg) {
     const params = nextOrg ? { organization_id: nextOrg } : undefined;
     return api.get(path, { params })
-      .then(({ data: body }) => { setData(body); setHidden(false); })
+      .then(({ data: body }) => {
+        setData(body || { rows: [], courses: [] });
+        setHidden(false);
+        setErr('');
+      })
       .catch((error) => {
         if (error?.response?.status === 404) setHidden(true);
         else setErr(parseApiError(error, 'Could not load org-only courses'));
@@ -58,30 +62,35 @@ export default function LmsOrgAccessCard({ path, organizationId, readOnly, orgs 
 
   if (hidden) return null;
 
+  const unavailable = data.lms_available === false;
+
   return (
     <div className="card mb-3">
       <div className="card-body">
         <h6 className="small text-uppercase text-muted">Org-only courses</h6>
-        <p className="small text-muted">
-          Home Org members of the selected organization, and Kingdom Connections staff, can open and enroll. Everyone else sees “This course is only for Home Org members of” that organization. This does not create a cohort or change the course itself.
-        </p>
-        {err && <div className="alert alert-danger py-2">{err}</div>}
         {orgs && (
           <select className="form-select mb-2" style={{ maxWidth: 320 }} value={orgId} onChange={(e) => setOrgId(e.target.value)}>
             <option value="">Choose an organization</option>
             {orgs.map((org) => <option key={org.id} value={org.id}>{org.name}</option>)}
           </select>
         )}
-        <ul className="mb-3">
-          {(data.rows || []).map((row) => (
-            <li key={row.course_id} className="d-flex justify-content-between gap-2 mb-1">
-              <span>{row.title || row.course_id}</span>
-              {!readOnly && <button type="button" className="btn btn-sm btn-link" onClick={() => remove(row.course_id)}>Remove</button>}
-            </li>
-          ))}
-          {(data.rows || []).length === 0 && <li className="text-muted">No org-only courses.</li>}
-        </ul>
-        {!readOnly && (organizationId || orgId) && (
+        {unavailable && <p className="mb-0">The Learning module isn't set up on this site yet</p>}
+        {!unavailable && <p className="small text-muted">
+          Home Org members of the selected organization, and Kingdom Connections staff, can open and enroll. Everyone else sees “This course is only for Home Org members of” that organization. This does not create a cohort or change the course itself.
+        </p>}
+        {!unavailable && err && <div className="alert alert-danger py-2">{err}</div>}
+        {!unavailable && (
+          <ul className="mb-3">
+            {(data.rows || []).map((row) => (
+              <li key={row.course_id} className="d-flex justify-content-between gap-2 mb-1">
+                <span>{row.title || row.course_id}</span>
+                {!readOnly && <button type="button" className="btn btn-sm btn-link" onClick={() => remove(row.course_id)}>Remove</button>}
+              </li>
+            ))}
+            {(data.rows || []).length === 0 && <li className="text-muted">No org-only courses.</li>}
+          </ul>
+        )}
+        {!unavailable && !readOnly && (organizationId || orgId) && (
           <form className="d-flex flex-wrap gap-2" onSubmit={addCourse}>
             <select className="form-select" style={{ maxWidth: 360 }} value={courseId} onChange={(e) => setCourseId(e.target.value)}>
               <option value="">Choose a published course</option>

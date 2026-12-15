@@ -14,6 +14,33 @@ function httpError(status, message) {
   return err;
 }
 
+const LMS_UNAVAILABLE = "The Learning module isn't set up on this site yet";
+
+function missingTable(err) {
+  return err?.code === 'ER_NO_SUCH_TABLE' || err?.errno === 1146;
+}
+
+// A missing LMS table means there is nothing to restrict and nothing to list.
+// Other database errors still throw.
+async function readRows(sql, params) {
+  try {
+    const [rows] = await db.query(sql, params);
+    return rows || [];
+  } catch (err) {
+    if (missingTable(err)) return null;
+    throw err;
+  }
+}
+
+async function writeRows(sql, params) {
+  try {
+    return await db.query(sql, params);
+  } catch (err) {
+    if (missingTable(err)) throw httpError(404, LMS_UNAVAILABLE);
+    throw err;
+  }
+}
+
 function messageFor(rows) {
   const names = [...new Set((rows || []).map((row) => row.name).filter(Boolean))];
   const label = names.length ? names.join(', ') : 'that organization';
@@ -43,7 +70,7 @@ async function rowsForCourses(courseIds) {
     params[`course${index}`] = id;
     return `:course${index}`;
   });
-  const [rows] = await db.query(
+  const rows = await readRows(
     `SELECT /* lms-org-access */ a.course_id, a.organization_id, o.name
        FROM lms_org_course_access a
        JOIN organizations o ON o.id = a.organization_id
@@ -98,7 +125,7 @@ async function assertPublicCourse(courseId) {
 
 async function restrictedCourseIds() {
   if (!(await round9Ready())) return new Set();
-  const [rows] = await db.query(
+  const rows = await readRows(
     `SELECT /* lms-org-only-ids */ DISTINCT course_id FROM lms_org_course_access`
   );
   return new Set((rows || []).map((row) => String(row.course_id)));
@@ -127,11 +154,12 @@ async function filterCourseIds(contactId, courseIds, { staff = false } = {}) {
 
 async function courseIdBySlug(slug) {
   if (!slug || !(await round9Ready())) return null;
-  const [[row]] = await db.query(
+  const rows = await readRows(
     `SELECT /* lms-course-slug */ id FROM lms_courses WHERE slug = :slug LIMIT 1`,
     { slug }
   );
-  return row?.id || null;
+  if (!rows || !rows.length) return null;
+  return rows[0]?.id || null;
 }
 
 async function assertSlug({ slug, contactId, staff = false }) {
@@ -142,7 +170,7 @@ async function assertSlug({ slug, contactId, staff = false }) {
 
 async function assertLesson({ lessonId, contactId, staff = false }) {
   if (!lessonId || !(await round9Ready())) return;
-  const [[row]] = await db.query(
+  const rows = await readRows(
     `SELECT /* lms-lesson-course */ m.course_id AS course_id
        FROM lms_lessons l
        JOIN lms_modules m ON m.id = l.module_id
@@ -150,13 +178,13 @@ async function assertLesson({ lessonId, contactId, staff = false }) {
       LIMIT 1`,
     { id: lessonId }
   );
-  if (!row?.course_id) return;
-  await assertEnrollment({ contactId, courseId: row.course_id, staff });
+  if (!rows || !rows.length || !rows[0]?.course_id) return;
+  await assertEnrollment({ contactId, courseId: rows[0].course_id, staff });
 }
 
 async function assertQuiz({ quizId, contactId, staff = false }) {
   if (!quizId || !(await round9Ready())) return;
-  const [[row]] = await db.query(
+  const quizRows = await readRows(
     `SELECT /* lms-quiz-course */ m.course_id AS course_id
        FROM lms_quizzes q
        JOIN lms_lessons l ON l.id = q.lesson_id
@@ -165,25 +193,26 @@ async function assertQuiz({ quizId, contactId, staff = false }) {
       LIMIT 1`,
     { id: quizId }
   );
-  if (!row?.course_id) return;
-  await assertEnrollment({ contactId, courseId: row.course_id, staff });
+  if (!quizRows || !quizRows.length || !quizRows[0]?.course_id) return;
+  await assertEnrollment({ contactId, courseId: quizRows[0].course_id, staff });
 }
 
 async function assertCohortEnrollment({ cohortId, contactId }) {
   if (!cohortId || !(await round9Ready())) return;
   if (await contactIsStaff(contactId)) return;
-  const [courses] = await db.query(
+  const courses = await readRows(
     `SELECT /* lms-cohort-courses */ course_id FROM lms_cohort_courses WHERE cohort_id = :id`,
     { id: cohortId }
   );
-  for (const course of courses || []) {
+  if (courses == null) return;
+  for (const course of courses) {
     await assertEnrollment({ contactId, courseId: course.course_id, staff: false });
   }
 }
 
 async function listForOrg(organizationId) {
   if (!(await round9Ready())) throw httpError(404, 'Not found');
-  const [rows] = await db.query(
+  const rows = await readRows(
     `SELECT /* lms-access-list */ a.course_id, a.created_at, c.title, c.slug
        FROM lms_org_course_access a
        LEFT JOIN lms_courses c ON c.id = a.course_id
@@ -191,21 +220,25 @@ async function listForOrg(organizationId) {
       ORDER BY c.title, a.course_id`,
     { orgId: Number(organizationId) }
   );
-  const [courses] = await db.query(
+  const courses = await readRows(
     `SELECT /* lms-course-picker */ id, title, slug
        FROM lms_courses
       WHERE status = 'published'
       ORDER BY title
       LIMIT 500`
   );
+  if (rows == null || courses == null) {
+    return { rows: [], courses: [], lms_available: false };
+  }
   return {
-    rows: (rows || []).map((row) => ({
+    lms_available: true,
+    rows: rows.map((row) => ({
       course_id: row.course_id,
       title: row.title || null,
       slug: row.slug || null,
       created_at: row.created_at,
     })),
-    courses: (courses || []).map((row) => ({ id: row.id, title: row.title, slug: row.slug })),
+    courses: courses.map((row) => ({ id: row.id, title: row.title, slug: row.slug })),
   };
 }
 
@@ -213,12 +246,14 @@ async function grant({ organizationId, courseId, userId }) {
   if (!(await round9Ready())) throw httpError(404, 'Not found');
   const id = String(courseId || '').trim();
   if (!id || id.length > 36) throw httpError(400, 'Choose a course.');
-  const [[course]] = await db.query(
+  const found = await readRows(
     `SELECT /* lms-course-one */ id, title FROM lms_courses WHERE id = :id`,
     { id }
   );
+  if (found == null) throw httpError(404, LMS_UNAVAILABLE);
+  const course = found[0];
   if (!course) throw httpError(404, 'No such course.');
-  await db.query(
+  await writeRows(
     `INSERT /* lms-access-grant */ INTO lms_org_course_access (organization_id, course_id, created_by)
      VALUES (:orgId, :courseId, :userId)
      ON DUPLICATE KEY UPDATE created_by = created_by`,
@@ -240,7 +275,7 @@ async function grant({ organizationId, courseId, userId }) {
 async function revoke({ organizationId, courseId }) {
   if (!(await round9Ready())) throw httpError(404, 'Not found');
   const id = String(courseId || '').trim();
-  await db.query(
+  await writeRows(
     `DELETE /* lms-access-revoke */ FROM lms_org_course_access
       WHERE organization_id = :orgId AND course_id = :courseId`,
     { orgId: Number(organizationId), courseId: id }

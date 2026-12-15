@@ -26,6 +26,22 @@ const { round9Ready } = require('../services/orgRound9');
 const portalRouter = express.Router();
 const staffRouter = express.Router();
 
+function isPositiveInt(value) {
+  const text = String(value ?? '');
+  if (!/^[1-9]\d*$/.test(text)) return false;
+  const id = Number(text);
+  return Number.isSafeInteger(id) && id > 0;
+}
+
+function rejectBadId(req, res, next, value) {
+  if (!isPositiveInt(value)) return res.status(400).json({ error: 'Invalid id' });
+  return next();
+}
+
+portalRouter.param('id', rejectBadId);
+portalRouter.param('commentId', rejectBadId);
+staffRouter.param('id', rejectBadId);
+
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: feed.IMAGE_MAX_BYTES },

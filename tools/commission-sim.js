@@ -5,9 +5,13 @@
 // --staging and STAGING_SIM=1 are set.
 //
 //   STAGING_SIM=1 node tools/commission-sim.js --staging
+//   cd server && STAGING_SIM=1 node ../tools/commission-sim.js --staging
 //
-// Connection settings are the process environment (DB_HOST, DB_USER,
-// DB_PASSWORD, DB_NAME, DB_PORT). This script does not delete rows.
+// Connection settings are the process environment. DB_HOST, DB_USER,
+// DB_PASSWORD, DB_NAME, and DB_PORT are used as server/src/db.js reads them.
+// When those are unset, DATABASE_URL, MYSQL_URL, or MYSQLHOST / MYSQL_HOST
+// style variables fill them in. This script does not delete rows and does
+// not print connection settings.
 
 if (process.env.STAGING_SIM !== '1' || !process.argv.includes('--staging')) {
   console.error('Refusing to run. Set STAGING_SIM=1 and pass --staging. This script writes test rows.');
@@ -15,8 +19,78 @@ if (process.env.STAGING_SIM !== '1' || !process.argv.includes('--staging')) {
 }
 
 const crypto = require('crypto');
-const { db } = require('../server/src/db');
-const commissions = require('../server/src/services/commissions');
+const fs = require('fs');
+const path = require('path');
+const Module = require('module');
+
+function serverRoot() {
+  const candidates = [
+    path.resolve(__dirname, '..', 'server'),
+    process.cwd(),
+    path.resolve(process.cwd(), 'server'),
+  ];
+  const found = candidates.filter((dir) => fs.existsSync(path.join(dir, 'src', 'db.js')));
+  return found.find((dir) => fs.existsSync(path.join(dir, 'node_modules'))) || found[0] || candidates[0];
+}
+
+function decodePart(value) {
+  if (!value) return '';
+  try { return decodeURIComponent(value); } catch (_err) { return value; }
+}
+
+function mysqlUrlParts(raw) {
+  if (!raw || !/^mysql2?:\/\//i.test(String(raw))) return null;
+  try {
+    const url = new URL(raw);
+    const database = decodePart(url.pathname.replace(/^\//, '').split('/')[0]);
+    return {
+      host: url.hostname || '',
+      port: url.port || '',
+      user: decodePart(url.username),
+      password: decodePart(url.password),
+      database,
+    };
+  } catch (_err) {
+    return null;
+  }
+}
+
+function fillEnv(name, value) {
+  if (process.env[name]) return;
+  if (value == null || value === '') return;
+  process.env[name] = String(value);
+}
+
+function applyServerDbEnv() {
+  const fromUrl = mysqlUrlParts(process.env.DATABASE_URL)
+    || mysqlUrlParts(process.env.MYSQL_URL)
+    || mysqlUrlParts(process.env.MYSQL_PUBLIC_URL);
+  const pick = (dbName, urlValue, ...aliases) => {
+    if (process.env[dbName]) return;
+    if (urlValue) return fillEnv(dbName, urlValue);
+    for (const alias of aliases) {
+      if (process.env[alias]) return fillEnv(dbName, process.env[alias]);
+    }
+    return undefined;
+  };
+  pick('DB_HOST', fromUrl && fromUrl.host, 'MYSQLHOST', 'MYSQL_HOST');
+  pick('DB_PORT', fromUrl && fromUrl.port, 'MYSQLPORT', 'MYSQL_PORT');
+  pick('DB_USER', fromUrl && fromUrl.user, 'MYSQLUSER', 'MYSQL_USER');
+  pick('DB_PASSWORD', fromUrl && fromUrl.password, 'MYSQLPASSWORD', 'MYSQL_PASSWORD');
+  pick('DB_NAME', fromUrl && fromUrl.database, 'MYSQLDATABASE', 'MYSQL_DATABASE');
+}
+
+const SERVER_ROOT = serverRoot();
+const SERVER_MODULES = path.join(SERVER_ROOT, 'node_modules');
+if (fs.existsSync(SERVER_MODULES) && !module.paths.includes(SERVER_MODULES)) {
+  module.paths.unshift(SERVER_MODULES);
+}
+process.env.NODE_PATH = [SERVER_MODULES, process.env.NODE_PATH].filter(Boolean).join(path.delimiter);
+Module._initPaths();
+applyServerDbEnv();
+
+const { db } = require(path.join(SERVER_ROOT, 'src', 'db.js'));
+const commissions = require(path.join(SERVER_ROOT, 'src', 'services', 'commissions.js'));
 
 const LABEL = 'COMMISSION TEST';
 
@@ -124,7 +198,7 @@ async function ensureSubscription({ contactId, tierId, name, start, unit }) {
 async function ensurePayment({ key, contactId, subscriptionId, amount, receivedAt, invoiceDate, memo }) {
   const txn = `COMMISSION-TEST-${key}`;
   const existing = await one('SELECT id, status FROM payments WHERE external_txn_id = :txn', { txn });
-  if (existing) return existing.id;
+  if (existing) return { id: existing.id, created: false };
   const [inv] = await db.query(
     `INSERT INTO invoices
        (payment_token, invoice_number, contact_id, subscription_id, issue_date, due_date, currency,
@@ -158,7 +232,7 @@ async function ensurePayment({ key, contactId, subscriptionId, amount, receivedA
       token: token(),
     }
   );
-  return pay.insertId;
+  return { id: pay.insertId, created: true };
 }
 
 async function markRefund(paymentId, { refundedAt, amount, partial }) {
@@ -278,12 +352,14 @@ const CASES = [
 ];
 
 async function main() {
-  console.log(`[commission-sim] host ${process.env.DB_HOST || '127.0.0.1'} database ${process.env.DB_NAME || 'localcrm'}`);
   const sponsorId = await ensureOrg(`${LABEL} Sponsor`, 'commission-test-sponsor');
   const directId = await kingdomDirectOrgId();
   const paidTier = await ensureTier({ slug: 'commission-test-friend', name: `${LABEL} Friend`, price: 25 });
   const compedTier = await ensureTier({ slug: 'commission-test-comp', name: 'Complimentary', price: 0 });
-  const results = [];
+  let paymentsCreated = 0;
+  let yearsOpened = 0;
+  let earnedEntries = 0;
+  let clawbackEntries = 0;
 
   for (const item of CASES) {
     const homeOrgId = item.sponsor ? sponsorId : directId;
@@ -303,7 +379,7 @@ async function main() {
       unit: item.unit,
     });
     for (const payment of item.payments) {
-      const paymentId = await ensurePayment({
+      const paymentRow = await ensurePayment({
         key: payment.key,
         contactId,
         subscriptionId,
@@ -312,24 +388,30 @@ async function main() {
         invoiceDate: payment.at.slice(0, 10),
         memo: `Membership — ${LABEL} (${item.key})`,
       });
-      const recorded = await commissions.recordMembershipPayment(paymentId);
-      results.push({ case: item.key, payment: payment.key, ...recorded });
-      console.log(`${item.key} ${payment.key}: ${recorded.skipped ? `skip ${recorded.reason}` : `${recorded.action} ${recorded.kind || ''} ${recorded.amount_cents || 0}`}`);
+      if (paymentRow.created) paymentsCreated += 1;
+      const recorded = await commissions.recordMembershipPayment(paymentRow.id);
+      if (!recorded.skipped && recorded.action === 'open') yearsOpened += 1;
+      if (!recorded.skipped && Number(recorded.amount_cents) > 0) earnedEntries += 1;
       if (payment.refundAt) {
-        await markRefund(paymentId, { refundedAt: payment.refundAt, amount: payment.amount, partial: false });
-        const refund = await commissions.recordRefund(paymentId);
-        results.push({ case: item.key, payment: payment.key, refund: true, ...refund });
-        console.log(`${item.key} refund: ${refund.skipped ? `skip ${refund.reason}` : `${refund.note || 'clawback'} ${refund.amount_cents || 0}`}`);
+        await markRefund(paymentRow.id, { refundedAt: payment.refundAt, amount: payment.amount, partial: false });
+        const refund = await commissions.recordRefund(paymentRow.id);
+        if (!refund.skipped && Number(refund.amount_cents) < 0) clawbackEntries += 1;
       }
     }
   }
 
-  console.log(JSON.stringify({ ok: true, label: LABEL, count: results.length }, null, 2));
+  console.log(LABEL);
+  console.log(`payments created: ${paymentsCreated}`);
+  console.log(`years opened: ${yearsOpened}`);
+  console.log(`earned entries: ${earnedEntries}`);
+  console.log(`clawback entries: ${clawbackEntries}`);
   await db.end();
 }
 
 main().catch(async (err) => {
-  console.error(err);
+  const code = err && err.code ? String(err.code) : '';
+  const message = err && err.message ? String(err.message) : 'commission-sim failed';
+  console.error(code ? `${code}: ${message}` : message);
   process.exitCode = 1;
   try { await db.end(); } catch (_end) { /* pool already closed */ }
 });
