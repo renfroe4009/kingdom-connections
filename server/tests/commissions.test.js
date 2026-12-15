@@ -606,7 +606,7 @@ async function main() {
     assert(portal.includes('orgStatements(req.orgAccess.organizationId'));
     assert(!portal.includes('req.query.organization'));
     const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '../../client/package.json'), 'utf8'));
-    assertEq(pkg.version, '2.10.2');
+    assertEq(pkg.version, '2.10.3');
     const runner = fs.readFileSync(path.join(__dirname, '../src/migrations/runner.js'), 'utf8');
     assert(runner.includes('008_commissions'));
   });

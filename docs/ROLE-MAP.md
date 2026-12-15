@@ -315,7 +315,7 @@ Role effects:
 
 ### Round 10 — $2 sponsor commission
 
-Built. Client `2.10.2`. Migration `008_commissions`. Full rules and the open questions for Steve are in `docs/COMMISSIONS.md`.
+Built. Client `2.10.3`. Migration `008_commissions`. Full rules and the open questions for Steve are in `docs/COMMISSIONS.md`.
 
 The $2 is owed by Kingdom Connections to the sponsor, once per membership year. Kingdom Direct earns nothing. A commission error does not fail a payment. Nothing in this round charges a card or calls a gateway. `commissions.payouts_enabled` stays false. The draft cron stays off unless `COMMISSIONS_CRON_ENABLED=1`.
 

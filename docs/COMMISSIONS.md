@@ -1,6 +1,6 @@
 # Sponsor commissions — $2 per member per membership year
 
-Client `2.10.2`. Migration `008_commissions` (additive, idempotent, no drops). Routes 404 until `feature.home_org` is on. Version 2.10.2 does not add a table or a column.
+Client `2.10.3`. Migration `008_commissions` (additive, idempotent, no drops). Routes 404 until `feature.home_org` is on. Version 2.10.3 does not add a table or a column.
 
 The $2 is a credit Kingdom Connections owes each Kingdom Partner. It is not a charge to the member or the organization. This round does not charge a card, call a payment gateway, move money, send email or SMS, or calculate the 10% sponsor share. Payout stays outside the app: export a CSV, then mark the sponsor paid. The 10% share and org grants are not built.
 

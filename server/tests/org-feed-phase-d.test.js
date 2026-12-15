@@ -837,7 +837,7 @@ function actions() {
     const migration = fs.readFileSync(path.join(serverSrc, 'migrations', '007_org_feed_moderation.js'), 'utf8');
     const runner = fs.readFileSync(path.join(serverSrc, 'migrations', 'runner.js'), 'utf8');
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'client', 'package.json'), 'utf8'));
-    assertEq(pkg.version, '2.10.2', 'client version');
+    assertEq(pkg.version, '2.10.3', 'client version');
     assert(runner.includes("require('./007_org_feed_moderation')"), 'runner loads 007');
     assert(schema.includes("'007_org_feed_moderation'"), 'schema seed names 007');
     assert(!/\bDROP\s+TABLE\b/i.test(migration) && !/\bDROP\s+COLUMN\b/i.test(migration), 'migration does not drop');

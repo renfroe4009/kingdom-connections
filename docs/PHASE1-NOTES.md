@@ -463,7 +463,7 @@ The LMS org-only check is host-side. `server/vendor/kcc-lms` is unchanged. What 
 
 ## Round 10 — $2 sponsor commission
 
-Client version is `2.10.2`. Migration `008_commissions` (runner name, idempotent, no drops, nullable sponsor columns and `payments.voided_at`). New tables: `membership_years`, `membership_events`, `commission_closes`, `commission_entries`, `commission_close_lines`, `commission_payments`, `commission_active_counts`, `commission_payout_dry_runs`. Permissions `commissions.manage` and `commissions.approve` (admin role, MFA required). `commissions.payouts_enabled` is inserted as false. Routes 404 until `feature.home_org` is on. The cron stays off unless `COMMISSIONS_CRON_ENABLED=1`. Version 2.10.2 does not add a migration.
+Client version is `2.10.3`. Migration `008_commissions` (runner name, idempotent, no drops, nullable sponsor columns and `payments.voided_at`). New tables: `membership_years`, `membership_events`, `commission_closes`, `commission_entries`, `commission_close_lines`, `commission_payments`, `commission_active_counts`, `commission_payout_dry_runs`. Permissions `commissions.manage` and `commissions.approve` (admin role, MFA required). `commissions.payouts_enabled` is inserted as false. Routes 404 until `feature.home_org` is on. The cron stays off unless `COMMISSIONS_CRON_ENABLED=1`. Version 2.10.3 does not add a migration.
 
 The $2 is a credit Kingdom Connections owes the sponsor, once per membership year, in America/Chicago. It is not a charge. Full rules, endpoints, and the open questions are in `docs/COMMISSIONS.md`. The 10% share is still outside the app.
 

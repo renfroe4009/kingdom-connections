@@ -68,8 +68,8 @@ export default function EarlierMonthsHelp() {
         aria-expanded={open}
         aria-controls={dialogId}
         aria-haspopup="dialog"
+        className="earlier-months-help"
         onClick={() => setOpen(true)}
-        style={hitTarget}
       >
         ?
       </button>

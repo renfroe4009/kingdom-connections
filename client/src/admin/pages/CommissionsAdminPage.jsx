@@ -307,7 +307,7 @@ export default function CommissionsAdminPage() {
             <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => downloadCsv(`/commissions/reports/${report}`, { period }, `commissions-${report}-${period}.csv`)}>CSV</button>
           </div>
         </div>
-        <table className="table table-sm mb-0">
+        <table className={`table table-sm ${report === 'statement' ? 'mb-2' : 'mb-0'}`}>
           <thead>
             <tr>
               {report === 'statement' && <><th>Sponsor</th><th className="text-end">Earned</th><th className="text-end">Clawbacks</th><th className="text-end" style={{ verticalAlign: 'middle' }}><EarlierMonthsColumnTitle /></th><th className="text-end">Net owed</th><th>Paid</th></>}
@@ -348,6 +348,9 @@ export default function CommissionsAdminPage() {
             {!reportRows.length && <tr><td colSpan="5" className="text-muted">Nothing for {period}.</td></tr>}
           </tbody>
         </table>
+        {report === 'statement' && (
+          <p className="small mb-0">Credits from months not yet approved roll into this close.</p>
+        )}
       </div></div>
     </div>
   );
