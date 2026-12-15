@@ -1,6 +1,6 @@
 # Sponsor commissions — $2 per member per membership year
 
-Client `2.10.0`. Migration `008_commissions` (additive, idempotent, no drops). Routes 404 until `feature.home_org` is on.
+Client `2.10.1`. Migration `008_commissions` (additive, idempotent, no drops). Routes 404 until `feature.home_org` is on. Version 2.10.1 does not add a table or a column.
 
 The $2 is a credit Kingdom Connections owes each Kingdom Partner. It is not a charge to the member or the organization. This round does not charge a card, call a payment gateway, move money, send email or SMS, or calculate the 10% sponsor share. Payout stays outside the app: export a CSV, then mark the sponsor paid. The 10% share and org grants are not built.
 
@@ -36,15 +36,17 @@ Pending and failed payments do not earn. A comped or $0 payment does not open a 
 
 ## Attribution
 
-`recordMembershipPayment(paymentId)` stamps the subscription once, when `sponsor_locked_at` is null:
+`recordMembershipPayment(paymentId)` stamps the subscription once, when `sponsor_locked_at` is null. That stamp stays the original sponsor:
 
-- `sponsor_org_id` — the earning sponsor, or null for Kingdom Direct
+- `sponsor_org_id` — the Home Org at the first stamp, or null for Kingdom Direct
 - `sponsor_locked_at` — when it was stamped
 - `sponsor_source` — `home_org`, `kingdom_direct`, or `backfill`
 
-Live payments use the member’s Home Org at that moment. A later Home Org change does not rewrite a locked subscription. Later years on the same subscription keep that sponsor. A new subscription after a lapse stamps the Home Org current at the next earning payment.
+Each membership year that opens, including a renewal, records its own sponsor on `membership_years.sponsor_org_id` and on the commission entry. That sponsor is the member’s Home Org at the earning payment. Decided by Steve, Dec 15 2026. A Home Org change leaves the year that is already open with the org that earned it. The next membership year credits the new org. The same exclusion rules apply to that new org: Kingdom Direct, the default Home Org, an organization named Kingdom Connections or Kingdom Connection, and a null Home Org earn nothing. The self-sponsored check uses the new org. Comped and net $0 payments stay event-only and do not open a year.
 
-Backfill (dry-run unless apply is explicit) uses `home_org_history` at `received_at` when a row exists, otherwise the contact’s current `home_org_id`, and sets `sponsor_source` to `backfill` even when the sponsor is null. It does not rewrite a subscription that is already locked.
+A refund clawback uses the sponsor on the earned entry for that year. A switch during the year leaves that clawback with the org that earned the year.
+
+Backfill (dry-run unless apply is explicit) uses `home_org_history` at `received_at` for each year it opens. When no history row exists at that time, it uses the contact’s current `home_org_id`. It sets `sponsor_source` to `backfill` on a stamp that is still null, including when the sponsor is null. It does not rewrite a locked subscription, an existing membership year, a commission entry, a close, or a payment.
 
 Signup and ACH membership call the hook after `attributeSignupIfPresent`, because that step writes Home Org after the subscription exists. The hook is not inside `chargeVaultAchAndCreateSubscription`. Pending ACH does not earn. Every captured, refunded, or voided membership path calls `commissionHooks.afterPaymentStatus`, which calls `recordMembershipPayment` or `recordRefund` inside try/catch. A ledger error is logged and does not fail the payment.
 
@@ -74,7 +76,7 @@ A sponsor with only a leftover balance is included. A negative net carries forwa
 
 Approving stamps `close_id` on the included entries, snapshots the lines and the month-end active counts, and locks the close. A second user with `commissions.approve` (or the admin role) must approve when one exists. If the creator is the only such user, approval is allowed and `single_admin_warning` is stored on the close. Refreshing a draft replaces its lines. An approved close cannot be refreshed. Exporting an approved close sets status `exported` (still locked). Downloading a draft CSV does not lock it. One close per period. Creating a month that already has a draft returns that draft. Creating a month that is already approved returns 409.
 
-Month-end active members: `membership_tier_id` set, `start_date` on or before the last Central day, `end_date` null or on or after that day, status not `canceled`. Paused memberships count. When `sponsor_locked_at` is set, the sponsor is `sponsor_org_id` (null is Kingdom Direct). Otherwise the current Home Org is used, unless that org is Kingdom Direct.
+Month-end active members: `membership_tier_id` set, `start_date` on or before the last Central day, `end_date` null or on or after that day, status not `canceled`. Paused memberships count. When `sponsor_locked_at` is set, the count uses the original `sponsor_org_id` (null is Kingdom Direct). Otherwise the current Home Org is used, unless that org is Kingdom Direct. Active counts are separate from the $2 year sponsor. An approved or exported close keeps the totals and counts it stored.
 
 Approve closes in month order. Approving a later month while an earlier month is still a draft attaches that earlier month’s open entries to the later close as prior unclosed.
 
@@ -157,10 +159,9 @@ Triggers, when the database user can create them, block UPDATE and DELETE on `me
 3. Q6 exclusions. Default excludes comped, net $0, and self-sponsored staff, including an org viewer and the primary contact or card editor. Comped and $0 do not open a year. Self-sponsored opens a year with no $2.
 4. Partial refunds do not claw back the $2.
 5. Single-admin approval. If no other user has `commissions.approve` or the admin role, the creator may approve, and the close stores a warning.
-6. Home Org change mid-year. A locked subscription keeps its sponsor for later years. That differs from Q3, which said future years should credit the new org. A new subscription after a lapse uses the Home Org at the next earning payment.
-7. Backfill of historical payments uses Home Org history at payment time, otherwise the current Home Org, and does not rewrite a locked sponsor. It is dry-run until someone passes `--apply` or `dry_run: false`.
-8. Close timing. Staff can draft any month by hand. The cron (1st of the month, 6:00 AM Central, previous month) stays off unless `COMMISSIONS_CRON_ENABLED=1`.
-9. Approving out of month order can attach earlier open entries to a later close as prior unclosed. Refresh drafts and approve in order.
-10. No proration. The design is $2 once per membership year.
-11. Kingdom Direct, the default Home Org, and an organization named Kingdom Connections earn nothing.
-12. Triggers may be skipped when the database user lacks `TRIGGER` privilege. The service still treats the ledger as append-only.
+6. Backfill of historical payments uses Home Org history at payment time for each year, otherwise the current Home Org. It does not rewrite a locked stamp or an existing year. It is dry-run until someone passes `--apply` or `dry_run: false`.
+7. Close timing. Staff can draft any month by hand. The cron (1st of the month, 6:00 AM Central, previous month) stays off unless `COMMISSIONS_CRON_ENABLED=1`.
+8. Approving out of month order can attach earlier open entries to a later close as prior unclosed. Refresh drafts and approve in order.
+9. No proration. The design is $2 once per membership year.
+10. Kingdom Direct, the default Home Org, and an organization named Kingdom Connections earn nothing.
+11. Triggers may be skipped when the database user lacks `TRIGGER` privilege. The service still treats the ledger as append-only.

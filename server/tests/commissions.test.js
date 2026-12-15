@@ -360,6 +360,180 @@ async function main() {
     assert(String(approved.single_admin_warning || '').includes('same person'));
   });
 
+  await test('mid-year Home Org switch leaves the open year with the old org', async () => {
+    const { local, commissions } = ledgerFixture();
+    await openGraceYear(local, commissions);
+    switchHome(local, 20, '2026-06-01 00:00:00');
+    seedMember(local, { paymentId: 2, receivedAt: '2026-06-15 18:00:00', sameContact: true });
+    const mid = await commissions.recordMembershipPayment(2);
+    assertEq(mid.action, 'attach');
+    assertEq(mid.amount_cents, 0);
+    assertEq(local.years.length, 1);
+    assertEq(local.years[0].sponsor_org_id, 10);
+    assertEq(local.entries.filter((entry) => entry.kind === 'earned').map((entry) => entry.sponsor_org_id), [10]);
+    assertEq(local.subscriptions[0].sponsor_org_id, 10);
+    assert(local.subscriptions[0].sponsor_locked_at, 'original stamp stays');
+    const attached = local.events.find((event) => event.payment_id === 2);
+    assertEq(attached.sponsor_org_id, 10);
+  });
+
+  await test('next renewal payment credits the new Home Org $2', async () => {
+    const { local, commissions } = ledgerFixture();
+    await openGraceYear(local, commissions);
+    const lockedAt = local.subscriptions[0].sponsor_locked_at;
+    switchHome(local, 20, '2026-06-01 00:00:00');
+    seedMember(local, { paymentId: 3, receivedAt: '2027-01-15 18:00:00', sameContact: true });
+    const renewal = await commissions.recordMembershipPayment(3);
+    assertEq(renewal.action, 'open');
+    assertEq(renewal.kind, 'renewal');
+    assertEq(renewal.amount_cents, 200);
+    assertEq(renewal.sponsor_org_id, 20);
+    assertEq(local.years[0].sponsor_org_id, 10);
+    assertEq(local.years[1].sponsor_org_id, 20);
+    assertEq(local.years[1].kind, 'renewal');
+    assertEq(local.entries.find((entry) => entry.payment_id === 3).sponsor_org_id, 20);
+    assertEq(local.subscriptions[0].sponsor_org_id, 10);
+    assertEq(local.subscriptions[0].sponsor_locked_at, lockedAt);
+    assertEq(local.subscriptions[0].sponsor_source, 'home_org');
+  });
+
+  await test('clawback of the open year after a switch hits the old org', async () => {
+    const { local, commissions } = ledgerFixture();
+    await openGraceYear(local, commissions);
+    switchHome(local, 20, '2026-01-20 00:00:00');
+    const payment = local.payments.find((row) => row.id === 1);
+    payment.status = 'refunded';
+    payment.refund_amount = 25;
+    payment.refunded_at = '2026-02-01 18:00:00';
+    const refund = await commissions.recordRefund(1);
+    assertEq(refund.amount_cents, -200);
+    assertEq(refund.sponsor_org_id, 10);
+    const claw = local.entries.find((entry) => entry.kind === 'clawback');
+    assertEq(claw.sponsor_org_id, 10);
+    assertEq(claw.amount_cents, -200);
+    assertEq(local.years[0].sponsor_org_id, 10);
+    assertEq(local.entries.filter((entry) => entry.sponsor_org_id === 20).length, 0);
+    assertEq(local.subscriptions[0].sponsor_org_id, 10);
+  });
+
+  await test('approved close totals stay unchanged after a Home Org switch', async () => {
+    const { local, commissions } = ledgerFixture();
+    await openGraceYear(local, commissions);
+    local.approverCount = 1;
+    const draft = await commissions.createDraftClose({ period: '2026-01', userId: 1 });
+    const approved = await commissions.approveClose({ id: draft.id, userId: 2 });
+    const close = local.closes.find((row) => row.id === approved.id);
+    close.status = 'exported';
+    const before = {
+      status: 'exported',
+      totals: approved.totals_json,
+      lines: approved.lines.map((line) => ({
+        sponsor_org_id: line.sponsor_org_id,
+        earned_cents: line.earned_cents,
+        clawback_cents: line.clawback_cents,
+        net_cents: line.net_cents,
+      })),
+    };
+    const earned = local.entries.find((entry) => entry.kind === 'earned');
+    switchHome(local, 20, '2026-06-01 00:00:00');
+    seedMember(local, { paymentId: 3, receivedAt: '2027-01-15 18:00:00', sameContact: true });
+    const renewal = await commissions.recordMembershipPayment(3);
+    assertEq(renewal.sponsor_org_id, 20);
+    const again = await commissions.closeDetail(approved.id);
+    assertEq(again.status, 'exported');
+    assertEq(again.totals_json, before.totals);
+    assertEq(again.lines.map((line) => ({
+      sponsor_org_id: line.sponsor_org_id,
+      earned_cents: line.earned_cents,
+      clawback_cents: line.clawback_cents,
+      net_cents: line.net_cents,
+    })), before.lines);
+    assertEq(earned.sponsor_org_id, 10);
+    assertEq(earned.close_id, approved.id);
+    assertEq(before.totals.net_cents, 200);
+  });
+
+  await test('switch to Kingdom Direct earns nothing on the next year', async () => {
+    for (const next of [null, 30, 31]) {
+      const { local, commissions } = ledgerFixture();
+      await openGraceYear(local, commissions);
+      switchHome(local, next, '2026-06-01 00:00:00');
+      seedMember(local, { paymentId: 3, receivedAt: '2027-01-15 18:00:00', sameContact: true });
+      const renewal = await commissions.recordMembershipPayment(3);
+      assertEq(renewal.action, 'open', `home ${next}`);
+      assertEq(renewal.amount_cents, 0, `home ${next}`);
+      assertEq(renewal.sponsor_org_id, null, `home ${next}`);
+      assertEq(local.years[0].sponsor_org_id, 10, `home ${next}`);
+      assertEq(local.years[1].sponsor_org_id, null, `home ${next}`);
+      assertEq(local.years[1].kind, 'renewal', `home ${next}`);
+      assertEq(local.entries.filter((entry) => entry.kind === 'earned').length, 1, `home ${next}`);
+      assertEq(local.subscriptions[0].sponsor_org_id, 10, `home ${next}`);
+    }
+  });
+
+  await test('self-sponsored check uses the new Home Org', async () => {
+    const movedToSelf = ledgerFixture();
+    movedToSelf.local.selfSponsored = [{ contactId: 4, orgId: 20 }];
+    await openGraceYear(movedToSelf.local, movedToSelf.commissions);
+    assertEq(movedToSelf.local.entries[0].sponsor_org_id, 10);
+    switchHome(movedToSelf.local, 20, '2026-06-01 00:00:00');
+    seedMember(movedToSelf.local, { paymentId: 3, receivedAt: '2027-01-15 18:00:00', sameContact: true });
+    const blocked = await movedToSelf.commissions.recordMembershipPayment(3);
+    assertEq(blocked.action, 'open');
+    assertEq(blocked.amount_cents, 0);
+    assertEq(movedToSelf.local.years[1].sponsor_org_id, 20);
+    assertEq(movedToSelf.local.years[1].excluded_reason, 'self_sponsored');
+    assertEq(movedToSelf.local.entries.filter((entry) => entry.kind === 'earned').length, 1);
+
+    const movedOffSelf = ledgerFixture();
+    movedOffSelf.local.selfSponsored = [{ contactId: 4, orgId: 10 }];
+    await openGraceYear(movedOffSelf.local, movedOffSelf.commissions);
+    assertEq(movedOffSelf.local.years[0].excluded_reason, 'self_sponsored');
+    assertEq(movedOffSelf.local.entries.length, 0);
+    switchHome(movedOffSelf.local, 20, '2026-06-01 00:00:00');
+    seedMember(movedOffSelf.local, { paymentId: 3, receivedAt: '2027-01-15 18:00:00', sameContact: true });
+    const earned = await movedOffSelf.commissions.recordMembershipPayment(3);
+    assertEq(earned.amount_cents, 200);
+    assertEq(earned.sponsor_org_id, 20);
+    assertEq(movedOffSelf.local.years[1].excluded_reason, null);
+    assertEq(movedOffSelf.local.subscriptions[0].sponsor_org_id, 10);
+  });
+
+  await test('backfill uses Home Org history at each payment and does not rewrite a year', async () => {
+    const { local, commissions } = ledgerFixture();
+    seedMember(local, { paymentId: 1, receivedAt: '2026-01-15 18:00:00' });
+    switchHome(local, 20, '2026-06-01 00:00:00');
+    const first = await commissions.recordMembershipPayment(1, { backfill: true });
+    assertEq(first.sponsor_org_id, 10);
+    assertEq(first.amount_cents, 200);
+    assertEq(local.subscriptions[0].sponsor_org_id, 10);
+    assertEq(local.subscriptions[0].sponsor_source, 'backfill');
+    seedMember(local, { paymentId: 2, receivedAt: '2027-01-15 18:00:00', sameContact: true });
+    const next = await commissions.recordMembershipPayment(2, { backfill: true });
+    assertEq(next.kind, 'renewal');
+    assertEq(next.amount_cents, 200);
+    assertEq(next.sponsor_org_id, 20);
+    assertEq(local.years[0].sponsor_org_id, 10);
+    assertEq(local.years[1].sponsor_org_id, 20);
+    assertEq(local.subscriptions[0].sponsor_org_id, 10);
+    assertEq(local.subscriptions[0].sponsor_source, 'backfill');
+  });
+
+  await test('dry-run backfill plans each year from Home Org history', async () => {
+    const { local, commissions } = ledgerFixture();
+    seedMember(local, { paymentId: 1, receivedAt: '2026-01-15 18:00:00' });
+    switchHome(local, 20, '2026-06-01 00:00:00');
+    seedMember(local, { paymentId: 2, receivedAt: '2027-01-15 18:00:00', sameContact: true });
+    const result = await commissions.backfillMembershipPayments({ dryRun: true, log: () => {} });
+    const opens = result.plan.filter((row) => row.action === 'open');
+    assertEq(opens.map((row) => ({ sponsor: row.sponsor_org_id, cents: row.amount_cents })), [
+      { sponsor: 10, cents: 200 },
+      { sponsor: 20, cents: 200 },
+    ]);
+    assertEq(local.years.length, 0);
+    assertEq(local.subscriptions[0].sponsor_locked_at, null);
+  });
+
   await test('schema columns, payout source, hooks, cron, and version', () => {
     const schema = fs.readFileSync(path.join(__dirname, '../../db/schema.sql'), 'utf8');
     const service = fs.readFileSync(path.join(__dirname, '../src/services/commissions.js'), 'utf8');
@@ -394,7 +568,7 @@ async function main() {
     assert(portal.includes('orgStatements(req.orgAccess.organizationId'));
     assert(!portal.includes('req.query.organization'));
     const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '../../client/package.json'), 'utf8'));
-    assertEq(pkg.version, '2.10.0');
+    assertEq(pkg.version, '2.10.1');
     const runner = fs.readFileSync(path.join(__dirname, '../src/migrations/runner.js'), 'utf8');
     assert(runner.includes('008_commissions'));
   });
@@ -408,8 +582,35 @@ function blankStore() {
     payments: [], invoices: [], subscriptions: [], contacts: [], orgs: [{ id: 10, name: 'Grace' }],
     profiles: [], tiers: [{ id: 3, name: 'Friend', slug: 'friend', price: 25 }],
     history: [], years: [], events: [], entries: [], closes: [], lines: [], counts: [],
-    marked: [], dryRuns: [], settings: {}, approverCount: 1, nextId: 100,
+    marked: [], dryRuns: [], settings: {}, approverCount: 1, nextId: 100, selfSponsored: [],
   };
+}
+
+function ledgerFixture() {
+  const local = blankStore();
+  local.orgs.push(
+    { id: 20, name: 'Hope' },
+    { id: 30, name: 'Kingdom Connections' },
+    { id: 31, name: 'Default Home', is_default_home_org: 1 },
+  );
+  installDb(local);
+  return { local, commissions: loadCommissions() };
+}
+
+async function openGraceYear(store, commissions) {
+  seedMember(store, { paymentId: 1, receivedAt: '2026-01-15 18:00:00' });
+  return commissions.recordMembershipPayment(1);
+}
+
+function switchHome(store, toOrgId, at) {
+  const contact = store.contacts.find((row) => row.id === 4);
+  contact.home_org_id = toOrgId;
+  store.history.push({
+    id: store.history.length + 1,
+    contact_id: 4,
+    to_org_id: toOrgId,
+    changed_at: at,
+  });
 }
 
 function seedMember(store, { paymentId, receivedAt, sameContact }) {
@@ -418,6 +619,12 @@ function seedMember(store, { paymentId, receivedAt, sameContact }) {
     store.subscriptions.push({
       id: 7, contact_id: 4, membership_tier_id: 3, sponsor_org_id: null, sponsor_locked_at: null,
       sponsor_source: null, start_date: '2026-01-15', name: 'Membership',
+    });
+    store.history.push({
+      id: store.history.length + 1,
+      contact_id: 4,
+      to_org_id: 10,
+      changed_at: '2025-01-01 00:00:00',
     });
   }
   store.invoices.push({
@@ -485,16 +692,40 @@ async function mockQuery(store, sql, params = {}) {
   if (s.includes('commission-fallback-sub')) return [[]];
   if (s.includes('/* commission-org */')) {
     const org = store.orgs.find((row) => row.id === Number(params.id));
-    return [[org ? { id: org.id, name: org.name, is_default_home_org: 0 } : undefined].filter(Boolean)];
+    if (!org) return [[]];
+    return [[{
+      id: org.id,
+      name: org.name,
+      is_default_home_org: org.is_default_home_org ? 1 : 0,
+    }]];
   }
-  if (s.includes('commission-home-at')) return [[]];
-  if (s.includes('commission-self-sponsored')) return [[]];
+  if (s.includes('commission-home-at')) {
+    const rows = (store.history || [])
+      .filter((row) => Number(row.contact_id) === Number(params.contactId) && String(row.changed_at) <= String(params.at))
+      .sort((a, b) => String(b.changed_at).localeCompare(String(a.changed_at)) || Number(b.id) - Number(a.id));
+    if (!rows.length) return [[]];
+    return [[{ to_org_id: rows[0].to_org_id }]];
+  }
+  if (s.includes('commission-self-sponsored')) {
+    const hit = (store.selfSponsored || []).some((pair) => (
+      Number(pair.contactId) === Number(params.contactId) && Number(pair.orgId) === Number(params.orgId)
+    ));
+    return [hit ? [{ id: 1 }] : []];
+  }
   if (s.includes('commission-years')) {
     return [store.years.filter((year) => year.contact_id === Number(params.contactId))];
   }
   if (s.includes('commission-entries-for-contact')) {
     const ids = new Set(store.years.filter((year) => year.contact_id === Number(params.contactId)).map((year) => year.id));
     return [store.entries.filter((entry) => ids.has(entry.membership_year_id))];
+  }
+  if (s.includes('commission-backfill-ids')) {
+    const ids = store.payments
+      .filter((payment) => ['captured', 'refunded', 'voided'].includes(String(payment.status)))
+      .filter((payment) => !store.events.some((event) => event.payment_id === payment.id && event.event_type === 'payment'))
+      .sort((a, b) => String(a.received_at).localeCompare(String(b.received_at)) || a.id - b.id)
+      .map((payment) => ({ id: payment.id }));
+    return [ids];
   }
   if (s.includes('commission-events-for-payment')) {
     return [store.events.filter((event) => event.payment_id === Number(params.paymentId))];
@@ -528,7 +759,7 @@ async function mockQuery(store, sql, params = {}) {
     const id = store.nextId++;
     store.events.push({
       id, event_type: params.eventType, payment_id: params.paymentId, membership_year_id: params.yearId,
-      skip_reason: params.skipReason,
+      skip_reason: params.skipReason, sponsor_org_id: params.sponsorOrgId,
     });
     return [{ insertId: id }];
   }

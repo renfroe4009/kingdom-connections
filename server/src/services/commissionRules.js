@@ -201,6 +201,8 @@ function decidePayment(ctx) {
   const period = periodOf(when);
   if (!day || !period) return { action: 'skip', reason: 'bad_timestamp' };
 
+  // Caller passes the Home Org at this payment. An already open year keeps
+  // the sponsor stored on that year. A clawback uses the earned entry.
   const sponsorOrgId = ctx.sponsorOrgId == null ? null : Number(ctx.sponsorOrgId);
   const reason = exclusionReason({
     payment,
@@ -240,11 +242,14 @@ function decidePayment(ctx) {
 
   const open = coveringYear(ctx.years, day);
   if (open) {
+    const openSponsor = open.sponsor_org_id == null || open.sponsor_org_id === ''
+      ? null
+      : Number(open.sponsor_org_id);
     return {
       action: 'attach',
       reason: null,
       stamp,
-      event: { ...eventBase, membership_year_id: open.id, skip_reason: null },
+      event: { ...eventBase, membership_year_id: open.id, skip_reason: null, sponsor_org_id: openSponsor },
       year: null,
       entry: null,
       yearId: open.id,

@@ -9,6 +9,12 @@
 // membership_events and commission_entries are append-only in code. close_id
 // may be set once, from NULL, when a close is approved. Triggers do the same
 // when the MySQL user is allowed to create them (migration 008).
+//
+// subscriptions.sponsor_org_id is the original stamp, written once. Each
+// membership year that opens takes its sponsor from the member's Home Org
+// at that earning payment (Decided by Steve, Dec 15 2026). An open year,
+// its earned entry, and a clawback of that year stay with the org that
+// earned them.
 // =============================================================================
 
 const { db } = require('../db');
@@ -224,6 +230,21 @@ async function loadEvents(conn, paymentId) {
   return rows || [];
 }
 
+async function resolveHomeSponsor(conn, contactId, when, currentHomeOrgId, backfill) {
+  const homeId = await homeOrgAt(conn, contactId, when, currentHomeOrgId);
+  const org = homeId ? await loadOrg(conn, homeId) : null;
+  if (!org || rules.isKingdomDirectOrg(org)) {
+    return {
+      sponsorOrgId: null,
+      sponsorSource: backfill ? 'backfill' : 'kingdom_direct',
+    };
+  }
+  return {
+    sponsorOrgId: Number(org.id),
+    sponsorSource: backfill ? 'backfill' : 'home_org',
+  };
+}
+
 async function buildDecisionContext(conn, paymentId, { backfill = false } = {}) {
   let mapped = await loadPaymentRow(conn, paymentId);
   if (!mapped) return { payment: null };
@@ -232,28 +253,19 @@ async function buildDecisionContext(conn, paymentId, { backfill = false } = {}) 
     return { ...mapped, membership: false };
   }
   const when = mapped.payment.received_at || mapped.payment.created_at;
-  let sponsorOrgId = null;
-  let sponsorSource = null;
-  let needsStamp = false;
-  if (mapped.subscription.sponsor_locked_at) {
-    sponsorOrgId = mapped.subscription.sponsor_org_id;
-    sponsorSource = mapped.subscription.sponsor_source;
-    if (sponsorOrgId != null) {
-      const lockedOrg = await loadOrg(conn, sponsorOrgId);
-      if (rules.isKingdomDirectOrg(lockedOrg)) sponsorOrgId = null;
-    }
-  } else {
-    needsStamp = true;
-    const homeId = await homeOrgAt(conn, mapped.contact.id, when, mapped.contact.home_org_id);
-    const org = homeId ? await loadOrg(conn, homeId) : null;
-    if (!org || rules.isKingdomDirectOrg(org)) {
-      sponsorOrgId = null;
-      sponsorSource = backfill ? 'backfill' : 'kingdom_direct';
-    } else {
-      sponsorOrgId = Number(org.id);
-      sponsorSource = backfill ? 'backfill' : 'home_org';
-    }
-  }
+  // Year sponsor is the Home Org at this payment, including a renewal.
+  // The subscription stamp stays the original sponsor and is written only
+  // while sponsor_locked_at is null. Self-sponsored uses this year's org.
+  const resolved = await resolveHomeSponsor(
+    conn,
+    mapped.contact.id,
+    when,
+    mapped.contact.home_org_id,
+    backfill
+  );
+  const sponsorOrgId = resolved.sponsorOrgId;
+  const sponsorSource = resolved.sponsorSource;
+  const needsStamp = !mapped.subscription.sponsor_locked_at;
   const selfSponsored = sponsorOrgId ? await isSelfSponsored(conn, mapped.contact.id, sponsorOrgId) : false;
   const years = await loadYears(conn, mapped.contact.id);
   const entries = await loadEntries(conn, mapped.contact.id);
@@ -367,7 +379,7 @@ async function persistPaymentDecision(conn, ctx, decision, { backfill }) {
     amount_cents: decision.entry ? decision.entry.amount_cents : 0,
     period: decision.entry?.period || null,
     kind: decision.year?.kind || null,
-    sponsor_org_id: decision.entry?.sponsor_org_id || decision.year?.sponsor_org_id || ctx.sponsorOrgId || null,
+    sponsor_org_id: decision.entry?.sponsor_org_id ?? decision.year?.sponsor_org_id ?? decision.event?.sponsor_org_id ?? null,
   };
 }
 
@@ -495,11 +507,12 @@ function applyBackfillOverlay(ctx, overlay) {
   ctx.events = [...(ctx.events || []), ...(overlay.events.get(ctx.payment.id) || [])];
   const stamp = overlay.stamps.get(ctx.subscription.id);
   if (stamp && !ctx.subscription.sponsor_locked_at) {
+    // Remember that the original stamp is already planned. This payment's
+    // year sponsor stays the Home Org at this payment's time.
     ctx.needsStamp = false;
-    ctx.sponsorOrgId = stamp.sponsor_org_id;
-    ctx.sponsorSource = stamp.sponsor_source;
     ctx.subscription.sponsor_locked_at = stamp.sponsor_locked_at;
     ctx.subscription.sponsor_org_id = stamp.sponsor_org_id;
+    ctx.subscription.sponsor_source = stamp.sponsor_source;
   }
   return ctx;
 }
