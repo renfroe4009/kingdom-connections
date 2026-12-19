@@ -6,6 +6,7 @@ const crypto = require('crypto');
 const { db } = require('../db');
 const { logActivity } = require('../services/activity');
 const { isMfaEnabledOrgWide, permissionsRequireMfa, getMfaStatus } = require('../services/mfa');
+const { applyViewAsGuard } = require('../services/viewAs');
 
 // JWT_SECRET is required — no fallback. We previously fell back to 'dev-secret'
 // which meant any reader of this file could forge tokens for any user. Refuse
@@ -94,9 +95,14 @@ async function loadUserFromRequest(req) {
   if (tokenEpoch !== user.token_epoch) return { user: null, reason: 'invalid_token' };
   delete user.token_epoch;
 
-  // When impersonating, expose the real caller's ID for audit trails
+  // When impersonating, expose the real caller's ID for audit trails.
+  // portal_view_as is the read-only support session (not staff impersonation).
   if (decoded.impersonating_as) {
     user.impersonated_by = decoded.sub;
+  }
+  if (decoded.portal_view_as) {
+    user.portal_view_as = true;
+    user.view_as_readonly = true;
   }
 
   // Load permissions
@@ -134,6 +140,7 @@ async function requireAuth(req, res, next) {
     req.user = user;
     req.jti = jti;
     req.tokenExp = exp;
+    if (applyViewAsGuard(req, res)) return;
     next();
   } catch (err) {
     next(err);
@@ -146,13 +153,14 @@ async function requireAuth(req, res, next) {
 // body). Sets req.user when a valid session is present; otherwise leaves
 // it undefined and calls next() regardless — never rejects the request
 // itself. The route is responsible for deciding what "no session" means.
-async function tryAuth(req, _res, next) {
+async function tryAuth(req, res, next) {
   try {
     const { user, jti, exp } = await loadUserFromRequest(req);
     if (user) {
       req.user = user;
       req.jti = jti;
       req.tokenExp = exp;
+      if (applyViewAsGuard(req, res)) return;
     }
     next();
   } catch (err) {
@@ -250,6 +258,39 @@ function verifyMfaPendingToken(token) {
 // it would itself demand the MFA enrollment it's trying to disable). Same
 // permission check as requirePermission, deliberately without the MFA
 // block.
+function requireAnyPermission(...needed) {
+  return async (req, res, next) => {
+    try {
+      if (!req.user) return res.status(401).json({ error: 'Unauthenticated' });
+      const isAdmin = req.user.roles?.includes('admin');
+      if (!isAdmin) {
+        const have = new Set(req.user.permissions || []);
+        if (!needed.some((perm) => have.has(perm))) {
+          logActivity({
+            userId: req.user.id, entityType: 'user', entityId: req.user.id, action: 'permission_denied',
+            description: `${req.user.email} denied ${req.method} ${req.originalUrl} (missing any of: ${needed.join(', ')})`,
+          }).catch(() => {});
+          return res.status(403).json({ error: 'Forbidden', required: needed });
+        }
+      }
+      if (permissionsRequireMfa(needed)) {
+        if (await isMfaEnabledOrgWide()) {
+          const status = await getMfaStatus(req.user.id);
+          if (!status.enrolled) {
+            return res.status(403).json({
+              error: 'Two-factor authentication is required for this action. Set it up under Settings → Security.',
+              mfa_setup_required: true,
+            });
+          }
+        }
+      }
+      next();
+    } catch (err) {
+      next(err);
+    }
+  };
+}
+
 function requirePermissionNoMfaGate(...needed) {
   return (req, res, next) => {
     if (!req.user) return res.status(401).json({ error: 'Unauthenticated' });
@@ -264,5 +305,5 @@ function requirePermissionNoMfaGate(...needed) {
 
 module.exports = {
   signToken, signMfaPendingToken, verifyMfaPendingToken,
-  requireAuth, tryAuth, requirePermission, requirePermissionNoMfaGate,
+  requireAuth, tryAuth, requirePermission, requireAnyPermission, requirePermissionNoMfaGate,
 };

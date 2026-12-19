@@ -10,6 +10,7 @@ const { resolveOwnerScope, ownerClause } = require('../services/scope');
 const { triggerWorkflow } = require('../services/automations');
 const { mergeContacts, getContactMergePreview, MergeConflictError } = require('../services/merge');
 const { notifyMemberChange } = require('../services/ppWebhooks');
+const homeOrg = require('../services/homeOrg');
 
 router.use(requireAuth);
 
@@ -62,21 +63,39 @@ router.get('/', requirePermission('contacts.read'), async (req, res, next) => {
       }
     }
 
+    const homeOrgOn = await homeOrg.homeOrgReady();
+    if (homeOrgOn && req.query.home_org) {
+      const raw = String(req.query.home_org);
+      if (raw === 'direct') where.push('c.home_org_id IS NULL');
+      else if (/^\d+$/.test(raw)) {
+        where.push('c.home_org_id = :home_org_id');
+        params.home_org_id = Number(raw);
+      }
+    }
+
     const offset = (Number(page) - 1) * Number(pageSize);
     params.limit = Number(pageSize);
     params.offset = offset;
 
-    const [rows] = await db.query(
-      `SELECT c.*, o.name AS organization_name,
+    const listSql = homeOrgOn
+      ? `SELECT c.*, o.name AS organization_name, ho.name AS home_org_name,
+              CONCAT_WS(' ', u.first_name, u.last_name) AS owner_name
+         FROM contacts c
+         LEFT JOIN organizations o ON o.id = c.organization_id
+         LEFT JOIN organizations ho ON ho.id = c.home_org_id
+         LEFT JOIN users u         ON u.id = c.owner_id
+        WHERE ${where.join(' AND ')}
+        ORDER BY c.updated_at DESC
+        LIMIT :limit OFFSET :offset`
+      : `SELECT c.*, o.name AS organization_name,
               CONCAT_WS(' ', u.first_name, u.last_name) AS owner_name
          FROM contacts c
          LEFT JOIN organizations o ON o.id = c.organization_id
          LEFT JOIN users u         ON u.id = c.owner_id
         WHERE ${where.join(' AND ')}
         ORDER BY c.updated_at DESC
-        LIMIT :limit OFFSET :offset`,
-      params
-    );
+        LIMIT :limit OFFSET :offset`;
+    const [rows] = await db.query(listSql, params);
     const [[{ total }]] = await db.query(
       `SELECT COUNT(*) AS total FROM contacts c WHERE ${where.join(' AND ')}`,
       params
@@ -179,8 +198,15 @@ router.post('/merge', requirePermission('contacts.write', 'contacts.delete'), as
 
 router.get('/:id', requirePermission('contacts.read'), async (req, res, next) => {
   try {
+    const homeOrgOn = await homeOrg.homeOrgReady();
     const [rows] = await db.query(
-      `SELECT c.*, o.name AS organization_name
+      homeOrgOn
+        ? `SELECT c.*, o.name AS organization_name, ho.name AS home_org_name
+         FROM contacts c
+         LEFT JOIN organizations o ON o.id = c.organization_id
+         LEFT JOIN organizations ho ON ho.id = c.home_org_id
+        WHERE c.id = :id`
+        : `SELECT c.*, o.name AS organization_name
          FROM contacts c
          LEFT JOIN organizations o ON o.id = c.organization_id
         WHERE c.id = :id`,
@@ -385,6 +411,111 @@ router.get('/:id/timeline', requirePermission('contacts.read'), async (req, res,
     ].sort((a, b) => new Date(b.date) - new Date(a.date));
 
     res.json({ events });
+  } catch (err) { next(err); }
+});
+
+async function assertHomeOrgTargetInScope(user, homeOrgId) {
+  if (homeOrgId == null) return;
+  const scopeIds = await resolveOwnerScope(user);
+  if (scopeIds === null) return;
+  const [[org]] = await db.query(
+    'SELECT id, owner_id FROM organizations WHERE id = :id',
+    { id: homeOrgId }
+  );
+  if (!org || !scopeIds.includes(org.owner_id)) {
+    const err = new Error('Forbidden');
+    err.status = 403;
+    throw err;
+  }
+}
+
+const homeOrgAssignSchema = z.object({
+  home_org_id: z.number().int().positive().nullable(),
+  reason: z.string().max(500).optional().nullable(),
+});
+
+const homeOrgBulkSchema = z.object({
+  ids: z.array(z.number().int()).min(1),
+  home_org_id: z.number().int().positive().nullable(),
+  reason: z.string().max(500).optional().nullable(),
+});
+
+// Static path before any /:id handler that could treat "home-org" as an id.
+router.post('/home-org/bulk', requirePermission('partners.write'), async (req, res, next) => {
+  try {
+    if (!(await homeOrg.homeOrgReady())) return res.status(404).json({ error: 'Not found' });
+    const d = homeOrgBulkSchema.parse(req.body);
+    const scopeIds = await resolveOwnerScope(req.user);
+    await assertHomeOrgTargetInScope(req.user, d.home_org_id);
+    let updated = 0;
+    let skipped = 0;
+    const errors = [];
+    for (const id of d.ids) {
+      try {
+        const result = await homeOrg.assignHomeOrg({
+          contactId: id,
+          homeOrgId: d.home_org_id,
+          source: 'admin',
+          reason: d.reason || 'Bulk Home Org assignment',
+          userId: req.user.id,
+          scopeIds,
+        });
+        if (result.changed) updated += 1;
+        else skipped += 1;
+      } catch (err) {
+        if (err.status === 403 || err.status === 404) skipped += 1;
+        else errors.push({ id, message: err.message });
+      }
+    }
+    res.json({ updated, skipped, errors });
+  } catch (err) { next(err); }
+});
+
+router.get('/:id/home-org', requirePermission('contacts.read'), async (req, res, next) => {
+  try {
+    if (!(await homeOrg.homeOrgReady())) return res.status(404).json({ error: 'Not found' });
+    const [[contact]] = await db.query(
+      `SELECT c.id, c.owner_id, c.organization_id, c.home_org_id, c.home_org_set_at, c.home_org_source,
+              ho.name AS home_org_name
+         FROM contacts c
+         LEFT JOIN organizations ho ON ho.id = c.home_org_id
+        WHERE c.id = :id`,
+      { id: req.params.id }
+    );
+    if (!contact) return res.status(404).json({ error: 'Not found' });
+    const scopeIds = await resolveOwnerScope(req.user);
+    if (scopeIds !== null && !scopeIds.includes(contact.owner_id)) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
+    const history = await homeOrg.listHistory(contact.id);
+    res.json({
+      home_org_id: contact.home_org_id,
+      home_org_name: contact.home_org_name || null,
+      home_org_set_at: contact.home_org_set_at,
+      home_org_source: contact.home_org_source,
+      organization_id: contact.organization_id,
+      label: contact.home_org_name || homeOrg.KINGDOM_DIRECT,
+      history,
+    });
+  } catch (err) { next(err); }
+});
+
+router.patch('/:id/home-org', requirePermission('partners.write'), async (req, res, next) => {
+  try {
+    if (!(await homeOrg.homeOrgReady())) return res.status(404).json({ error: 'Not found' });
+    const d = homeOrgAssignSchema.parse(req.body || {});
+    const scopeIds = await resolveOwnerScope(req.user);
+    await assertHomeOrgTargetInScope(req.user, d.home_org_id);
+    const result = await homeOrg.assignHomeOrg({
+      contactId: Number(req.params.id),
+      homeOrgId: d.home_org_id,
+      source: 'admin',
+      reason: d.reason || 'Admin Home Org assignment',
+      userId: req.user.id,
+      scopeIds,
+    });
+    const history = await homeOrg.listHistory(result.contactId);
+    res.json({ ...result, label: result.toName || homeOrg.KINGDOM_DIRECT, history });
   } catch (err) { next(err); }
 });
 

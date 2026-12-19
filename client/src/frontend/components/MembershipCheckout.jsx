@@ -20,6 +20,16 @@
 import { useEffect, useState } from 'react';
 import api from '../../api/client.js';
 
+function signupExtras(signup) {
+  const extra = {};
+  if (signup?.partner) extra.partner = signup.partner;
+  if (signup?.code) extra.code = signup.code;
+  if (signup && Object.prototype.hasOwnProperty.call(signup, 'sponsor')) {
+    extra.sponsor = signup.sponsor == null ? '' : String(signup.sponsor);
+  }
+  return extra;
+}
+
 export default function MembershipCheckout({ signup, onSuccess, onError, onCancel }) {
   const [clientToken, setClientToken] = useState(null);
   const [epi, setEpi] = useState(null);
@@ -69,6 +79,7 @@ export default function MembershipCheckout({ signup, onSuccess, onError, onCance
         tier_slug: signup.tierSlug,
         frequency: signup.frequency,
         vault_profile_id: selectedPortalCard.id,
+        ...signupExtras(signup),
       });
       onSuccess(data);
     } catch (e) {
@@ -84,7 +95,7 @@ export default function MembershipCheckout({ signup, onSuccess, onError, onCance
     let cancelled = false;
     Promise.all([
       api.get('/payments/public/client-token'),
-      api.post('/membership/public/signup-intent', { tier_slug: signup.tierSlug, donor: signup.donor, frequency: signup.frequency }),
+      api.post('/membership/public/signup-intent', { tier_slug: signup.tierSlug, donor: signup.donor, frequency: signup.frequency, ...signupExtras(signup) }),
     ])
       .then(([tokenRes, intentRes]) => {
         if (cancelled) return;
@@ -118,6 +129,7 @@ export default function MembershipCheckout({ signup, onSuccess, onError, onCance
             tier_slug: signup.tierSlug,
             donor: signup.donor,
             frequency: signup.frequency,
+            ...signupExtras(signup),
             card_token: msg.card_token,
             cardholder_name: msg.cardholder_name || null,
             last4: msg.last4 || null,

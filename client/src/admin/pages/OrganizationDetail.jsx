@@ -20,6 +20,9 @@ import TagEditor from '../components/TagEditor.jsx';
 import SearchableSelect from '../../components/SearchableSelect.jsx';
 import MergeModal from '../components/MergeModal.jsx';
 import RecordDonationModal from '../components/RecordDonationModal.jsx';
+import PartnerProgramCard from '../components/PartnerProgramCard.jsx';
+import { fetchHomeOrgEnabled } from '../../utils/homeOrgFlag.js';
+import ViewAsUserButton from '../components/ViewAsUserButton.jsx';
 
 const emptyContact = { first_name: '', last_name: '', email: '', phone: '', title: '' };
 const emptyDeal = { name: '', amount: '', expected_close_date: '', pipeline_id: null, stage_id: null };
@@ -33,6 +36,8 @@ export default function OrganizationDetail() {
   const navigate = useNavigate();
   const { can } = useAuth();
   const [data, setData] = useState(null);
+  const [homeOrgOn, setHomeOrgOn] = useState(false);
+  const [portalUserId, setPortalUserId] = useState(null);
   const [appEnabledBusy, setAppEnabledBusy] = useState(false);
   const [editShow, setEditShow] = useState(false);
   const [form, setForm] = useState({});
@@ -93,6 +98,15 @@ export default function OrganizationDetail() {
     api.get(`/organizations/${id}/timeline`).then((r) => setTimeline(r.data.events || [])).catch(() => {});
   }
   useEffect(() => { load(); /* eslint-disable-next-line */ }, [id]);
+  useEffect(() => { fetchHomeOrgEnabled().then((flag) => setHomeOrgOn(flag.enabled)); }, []);
+  useEffect(() => {
+    if (!homeOrgOn || !can('portal.impersonate') || !id) return undefined;
+    let cancelled = false;
+    api.get(`/partners/${id}/portal-users`, { params: { pageSize: 1 } })
+      .then(({ data }) => { if (!cancelled) setPortalUserId(data.rows?.[0]?.id || null); })
+      .catch(() => { if (!cancelled) setPortalUserId(null); });
+    return () => { cancelled = true; };
+  }, [id, homeOrgOn, can]);
 
   // Standalone toggle — kept independent of the big edit-modal save flow
   // (same pattern as Settings → Security's MFA switch) so flipping mobile
@@ -361,6 +375,7 @@ export default function OrganizationDetail() {
         actions={
           <>
             <Link to="/admin/organizations" className="btn btn-light">← Back</Link>
+            {homeOrgOn && portalUserId && <ViewAsUserButton userId={portalUserId} className="btn btn-light ms-2" />}
             {can('donations.write') && (
               <button className="btn btn-primary ms-2" onClick={() => setShowDonate(true)}>
                 <iconify-icon icon="solar:hand-heart-line-duotone" class="me-1"></iconify-icon> Donate
@@ -401,6 +416,10 @@ export default function OrganizationDetail() {
           This organization was merged into another record.{' '}
           <Link to={`/admin/organizations/${organization.merged_into_id}`}>View merged record →</Link>
         </div>
+      )}
+
+      {homeOrgOn && (
+        <PartnerProgramCard organizationId={organization.id} canWrite={can('partners.write')} />
       )}
 
       <div className="row">

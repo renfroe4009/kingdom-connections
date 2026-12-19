@@ -9,6 +9,7 @@ const morgan = require('morgan');
 
 const { db, pingDb } = require('./db');
 const errorHandler = require('./middleware/errorHandler');
+const { createCorsDelegate } = require('./corsOrigin');
 
 // Refuse to boot with NODE_ENV misconfigured on a real deployment (security
 // remediation M-01) — the error handler only hides stack traces and returns
@@ -32,6 +33,9 @@ const rolesRoutes         = require('./routes/roles');
 const contactsRoutes      = require('./routes/contacts');
 const householdsRoutes    = require('./routes/households');
 const organizationsRoutes = require('./routes/organizations');
+const partnersRoutes      = require('./routes/partners');
+const sponsorAdminRoutes  = require('./routes/sponsorAdmin');
+const orgFeedRoutes       = require('./routes/orgFeed');
 const customFieldsRoutes  = require('./routes/customFields');
 const tagsRoutes          = require('./routes/tags');
 const activitiesRoutes    = require('./routes/activities');
@@ -60,6 +64,7 @@ const recurringInvoicesRoutes  = require('./routes/recurring-invoices');
 const pledgesRoutes            = require('./routes/pledges');
 const vaultRoutes              = require('./routes/vault');
 const portalRoutes        = require('./routes/portal');
+const orgPortalRoutes     = require('./routes/orgPortal');
 const lmsPortalRoutes     = require('./routes/lmsPortal');
 const mapsRoutes          = require('./routes/maps');
 const campaignsRoutes     = require('./routes/campaigns');
@@ -86,6 +91,7 @@ const checkoutRoutes      = require('./routes/checkout');
 const commerceSettingsRoutes = require('./routes/commerce-settings');
 const donationsRoutes     = require('./routes/donations');
 const membershipRoutes    = require('./routes/membership');
+const commissionsRoutes   = require('./routes/commissions');
 const lmsRoutes           = require('./routes/lms');
 const lmsCheckoutRoutes   = require('./routes/lmsCheckout');
 const eventsRoutes        = require('./routes/events');
@@ -97,6 +103,7 @@ const startBillingCron    = require('./jobs/billing-cron');
 const startAutomationsCron = require('./jobs/automations-cron');
 const startBatchReconCron = require('./jobs/batch-reconciliation-cron');
 const startYearEndStatementsCron = require('./jobs/year-end-statements-cron');
+const startCommissionsCron = require('./jobs/commissions-cron');
 const campaignScheduler   = require('./services/scheduler');
 const { seedSystemTemplates } = require('./services/templateSeeder');
 const { seed: seedKnowledgeBase } = require('./services/kbSeeder');
@@ -152,16 +159,17 @@ const allowedOrigins = (process.env.CLIENT_ORIGIN || 'http://localhost:5173')
 // for a browser to attach automatically to a no-Origin request), but it's
 // unnecessary defense-in-depth loss, and the audit specifically flags it as
 // something that becomes exploitable if a future refresh-token/cookie
-// change is ever made. Webhook routes (Authorize.net, Valor, Twilio,
-// ConnectWise) are genuinely server-to-server — they authenticate by HMAC
-// signature, never send an Origin, and must keep working — everything else
-// now requires a real, allowlisted Origin.
-// /api/health is exempt alongside webhooks — Railway's own uptime probe (and
-// any external monitor) is a plain HTTP health check, not a browser
-// request, and never sends an Origin header. Rejecting it here would look
-// identical to the service actually being down.
+// change is ever made. The decision lives in ./corsOrigin.js.
 //
-// Regression fix, caught immediately after this shipped: in LOCAL DEV, the
+// Missing Origin is allowed for webhook paths (Authorize.net, Valor, Twilio,
+// ConnectWise — HMAC, never send Origin), GET /api/health (uptime probes),
+// and GET/HEAD of /api/website/media/file/<key> only. Browsers do not send
+// Origin for an <img>, and staging serves media-library files (sponsor
+// logos included) from that route. Production R2 public URLs skip it.
+// Other methods on that path, and every other route, still require an
+// allowlisted Origin when NODE_ENV is production.
+//
+// Regression fix, caught immediately after M-06 shipped: in LOCAL DEV, the
 // client's Vite dev server proxies `/api` to this server same-origin
 // (vite.config.js, `changeOrigin: true`) — the browser's own request to
 // `/api/...` is same-origin relative to the client's own port, so it never
@@ -171,19 +179,10 @@ const allowedOrigins = (process.env.CLIENT_ORIGIN || 'http://localhost:5173')
 // makes locally. Outside production the client and API are typically two
 // origins for real (e.g. a Vercel-served SPA calling a separate API host),
 // so a real cross-origin browser request there still carries a real
-// Origin — this exemption only ever matters for the same-machine dev-proxy
-// case. Matches the existing NODE_ENV !== 'production' convention already
-// used elsewhere in this file (e.g. publicPaymentLimiter's `skip`).
-const NO_ORIGIN_OK_PATH = /\/webhook(\/|$)|^\/api\/health$/;
-app.use(cors((req, cb) => {
-  const origin = req.headers.origin;
-  const noOriginOk = !origin && (NO_ORIGIN_OK_PATH.test(req.path) || process.env.NODE_ENV !== 'production');
-  const allowed = (origin && allowedOrigins.includes(origin)) || noOriginOk;
-  if (allowed) return cb(null, { origin: true, credentials: true });
-  const err = new Error(origin ? `CORS: origin ${origin} not allowed` : 'CORS: Origin header required');
-  err.status = 403;
-  cb(err);
-}));
+// Origin — the dev exemption only ever matters for the same-machine
+// dev-proxy case. Matches the existing NODE_ENV !== 'production' convention
+// already used elsewhere in this file (e.g. publicPaymentLimiter's `skip`).
+app.use(cors(createCorsDelegate({ allowedOrigins, nodeEnv: process.env.NODE_ENV })));
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 app.use(morgan(process.env.NODE_ENV === 'production' ? 'combined' : 'dev'));
@@ -226,6 +225,9 @@ app.use('/api/roles',         rolesRoutes);
 app.use('/api/contacts',      contactsRoutes);
 app.use('/api/households',    householdsRoutes);
 app.use('/api/organizations', organizationsRoutes);
+app.use('/api/partners',      sponsorAdminRoutes);
+app.use('/api/partners',      orgFeedRoutes.staffRouter);
+app.use('/api/partners',      partnersRoutes);
 app.use('/api/custom-fields', customFieldsRoutes);
 app.use('/api/tags',          tagsRoutes);
 app.use('/api/activities',    activitiesRoutes);
@@ -253,6 +255,8 @@ app.use('/api/subscriptions',       subscriptionsRoutes);
 app.use('/api/recurring-invoices',  recurringInvoicesRoutes);
 app.use('/api/pledges',             pledgesRoutes);
 app.use('/api/vault',               vaultRoutes);
+app.use('/api/portal',        orgFeedRoutes.portalRouter);
+app.use('/api/portal',        orgPortalRoutes);
 app.use('/api/portal',        portalRoutes);
 app.use('/api/portal/lms',    lmsPortalRoutes);
 app.use('/api/maps',          mapsRoutes);
@@ -283,6 +287,7 @@ app.use('/api/checkout',      checkoutRoutes);
 app.use('/api/commerce-settings', commerceSettingsRoutes);
 app.use('/api/donations',     donationsRoutes);
 app.use('/api/membership',    membershipRoutes);
+app.use('/api/commissions',   commissionsRoutes);
 app.use('/api/lms',           lmsRoutes);
 // Separate mount, not nested under /api/lms — that router applies a blanket
 // requireAuth to every path under it, which would 401 these before they ever
@@ -334,6 +339,9 @@ app.listen(PORT, async () => {
   }
   if (process.env.PP_WEBHOOK_RETRY_CRON !== 'off') {
     startPpWebhookRetryCron();
+  }
+  if (process.env.COMMISSIONS_CRON_ENABLED === '1') {
+    startCommissionsCron();
   }
   seedSystemTemplates().catch((e) => console.error('[templates] seed error:', e.message));
   seedKnowledgeBase().catch((e) => console.error('[ai-kb] seed error:', e.message));

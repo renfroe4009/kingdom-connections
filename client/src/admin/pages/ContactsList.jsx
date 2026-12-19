@@ -14,6 +14,7 @@ import { useConfirm } from '../../hooks/useConfirm.jsx';
 import { useIntegrations } from '../context/IntegrationsContext.jsx';
 import { parseApiError } from '../../utils/apiError.js';
 import { isValidEmail, isValidPhone, isBlank, PHONE_HINT } from '../../utils/validation.js';
+import { fetchHomeOrgEnabled } from '../../utils/homeOrgFlag.js';
 
 const empty = {
   first_name: '', last_name: '', email: '', phone: '', title: '',
@@ -44,6 +45,9 @@ export default function ContactsList() {
   const [formError, setFormError] = useState('');
   const [saving, setSaving] = useState(false);
   const [selectedIds, setSelectedIds] = useState(new Set());
+  const [homeOrgOn, setHomeOrgOn] = useState(false);
+  const [homeOrgFilter, setHomeOrgFilter] = useState('');
+  const [partnerOptions, setPartnerOptions] = useState([]);
 
   // ConnectWise picker state
   const [cwSearch, setCwSearch] = useState('');
@@ -55,11 +59,20 @@ export default function ContactsList() {
   const cwSearchTimer = useRef(null);
 
   async function load() {
-    const { data } = await api.get('/contacts', { params: { q, page, pageSize: 25 } });
+    const params = { q, page, pageSize: 25 };
+    if (homeOrgOn && homeOrgFilter) params.home_org = homeOrgFilter;
+    const { data } = await api.get('/contacts', { params });
     setRows(data.rows); setTotal(data.total);
     setSelectedIds(new Set());
   }
-  useEffect(() => { load(); /* eslint-disable-next-line */ }, [q, page]);
+  useEffect(() => { load(); /* eslint-disable-next-line */ }, [q, page, homeOrgOn, homeOrgFilter]);
+  useEffect(() => {
+    fetchHomeOrgEnabled().then((flag) => {
+      setHomeOrgOn(flag.enabled);
+      if (!flag.enabled) return;
+      api.get('/partners/options').then((r) => setPartnerOptions(r.data?.rows || [])).catch(() => {});
+    });
+  }, []);
 
   function toggleRow(id) {
     setSelectedIds((prev) => {
@@ -196,6 +209,13 @@ export default function ContactsList() {
           <div className="d-flex gap-2 mb-3">
             <input className="form-control" placeholder="Search by name, email, phone…" value={q}
               onChange={(e) => { setPage(1); setQ(e.target.value); }} />
+            {homeOrgOn && (
+              <select className="form-select" style={{ maxWidth: 240 }} value={homeOrgFilter} onChange={(e) => { setPage(1); setHomeOrgFilter(e.target.value); }}>
+                <option value="">All Home Orgs</option>
+                <option value="direct">Kingdom Direct</option>
+                {partnerOptions.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+            )}
           </div>
           {can('contacts.write') && (
             <BulkActionBar
@@ -204,6 +224,7 @@ export default function ContactsList() {
               onClear={() => setSelectedIds(new Set())}
               onApplied={load}
               showStage
+              showHomeOrg={homeOrgOn && can('partners.write')}
             />
           )}
           <div className="table-responsive">
@@ -220,6 +241,7 @@ export default function ContactsList() {
                   <th>Name</th>
                   <th>Title</th>
                   <th>Organization</th>
+                  {homeOrgOn && <th>Home Org</th>}
                   <th>Email</th>
                   <th>Phone</th>
                   <th>Stage</th>
@@ -246,6 +268,7 @@ export default function ContactsList() {
                     </td>
                     <td>{c.title}</td>
                     <td>{c.organization_name}</td>
+                    {homeOrgOn && <td>{c.home_org_name || 'Kingdom Direct'}</td>}
                     <td>{c.email}</td>
                     <td>{c.phone}</td>
                     <td><span className="badge bg-primary-subtle text-primary">{c.lifecycle_stage}</span></td>
@@ -265,7 +288,7 @@ export default function ContactsList() {
                   </tr>
                 ))}
                 {rows.length === 0 && (
-                  <tr><td colSpan={can('contacts.write') ? 9 : 8}><div className="empty-state">No contacts found.</div></td></tr>
+                  <tr><td colSpan={(can('contacts.write') ? 9 : 8) + (homeOrgOn ? 1 : 0)}><div className="empty-state">No contacts found.</div></td></tr>
                 )}
               </tbody>
             </table>

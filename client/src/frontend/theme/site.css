@@ -348,6 +348,26 @@
 }
 .bx-card--hover:hover { transform: translateY(-6px); box-shadow: var(--bx-shadow); }
 .bx-card__media { aspect-ratio: 16 / 10; object-fit: cover; width: 100%; }
+.bx-card.kc-sponsor-card > .kc-sponsor-card__media,
+.kc-sponsor-card__media {
+  aspect-ratio: 16 / 10;
+  width: 100%;
+  background: #eceae4;
+  padding: 12px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.bx-card.kc-sponsor-card > .kc-sponsor-card__media img,
+.kc-sponsor-card__media img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: center;
+  display: block;
+}
 .bx-card__body { padding: 20px; display: flex; flex-direction: column; gap: 8px; flex: 1; }
 .bx-card__title { font-family: var(--bx-font-heading); font-size: 1.15rem; font-weight: 700; line-height: 1.2; margin: 0; }
 .bx-card__eyebrow { font-size: 0.75rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--bx-accent, var(--bx-primary)); margin: 0; }
@@ -585,4 +605,99 @@
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+/* Sponsor picker on the Give widget, and the public Sponsors directory block. */
+.bx-sponsor { margin-top: 0.75rem; }
+.bx-sponsor__control { position: relative; }
+.bx-sponsor__row { display: flex; gap: 0.5rem; align-items: center; }
+.bx-sponsor__row input { flex: 1; min-width: 0; }
+.bx-sponsor__clear {
+  border: 1px solid var(--bx-border, #d0d5dd);
+  background: #fff;
+  border-radius: 8px;
+  padding: 0.45rem 0.7rem;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+}
+.bx-sponsor__list {
+  position: absolute;
+  z-index: 30;
+  left: 0;
+  right: 0;
+  top: calc(100% + 4px);
+  margin: 0;
+  padding: 0.25rem 0;
+  list-style: none;
+  background: #fff;
+  color: #1a1f2e;
+  border: 1px solid var(--bx-border, #d0d5dd);
+  border-radius: 8px;
+  max-height: 220px;
+  overflow: auto;
+  box-shadow: 0 8px 24px rgba(16, 24, 40, 0.12);
+}
+.bx-sponsor__option, .bx-sponsor__empty {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  padding: 0.5rem 0.75rem;
+  font: inherit;
+  color: inherit;
+}
+.bx-sponsor__option { cursor: pointer; }
+.bx-sponsor__option:hover, .bx-sponsor__option:focus { background: #f4f6f8; }
+.bx-sponsor__empty { color: #667085; }
+.bx-sponsor__hint { margin-top: 0.35rem; }
+.bx-sponsors { display: flex; flex-direction: column; gap: 1rem; }
+.bx-sponsors__search { max-width: 28rem; }
+.bx-sponsors__text {
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.bx-sponsors__actions { margin-top: auto; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.bx-sponsors__join { align-self: flex-start; text-decoration: none; }
+.bx-sponsors__home { font-size: 0.85rem; color: #6b655c; }
+.bx-sponsors__follow-note { display: block; margin: 4px 0 0; font-size: 0.8rem; color: #8a4b08; }
+
+/* Membership card extras. A one-tier block sits in the same 3-up track as
+   Emerald (middle column from 800px up) and stays full width below that.
+   price_suffix inherits the price colour; the note is plain dark text. */
+.join-grid.join-grid--single {
+  margin-top: 1.75rem;
+  margin-bottom: 1.75rem;
+}
+@media (min-width: 800px) {
+  .join-grid.join-grid--single {
+    grid-template-columns: repeat(3, 1fr);
+  }
+  .join-grid.join-grid--single > .tier-card {
+    grid-column: 2;
+    width: auto;
+    max-width: none;
+  }
+}
+.tier-card__price-suffix {
+  font-size: 0.42em;
+  font-weight: 600;
+  font-style: normal;
+  letter-spacing: normal;
+  text-transform: none;
+  margin-left: 0.15em;
+  white-space: nowrap;
+  color: inherit;
+}
+.tier-card__note {
+  font-size: 14px;
+  line-height: 1.45;
+  font-style: normal;
+  font-weight: 400;
+  text-align: center;
+  color: #374151;
+  margin: 0.85rem 0 1rem;
 }

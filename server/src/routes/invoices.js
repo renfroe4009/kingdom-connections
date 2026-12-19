@@ -486,6 +486,7 @@ router.post('/:id/manual-payment', requirePermission('payments.write'), async (r
     // every other payment-capture path (checkout, portal, cron auto-charge).
     await tagInvoicePaymentAsDonation(pIns.insertId);
     await maybeSendReceiptEmail(pIns.insertId);
+    await require('../services/commissionHooks').afterPaymentStatus(pIns.insertId, 'captured');
 
     await logActivity({
       userId: req.user.id, entityType: 'invoice', entityId: id,

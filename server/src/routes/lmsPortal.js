@@ -17,6 +17,21 @@ const { z } = require('zod');
 const { db } = require('../db');
 const { requirePortal } = require('./portal');
 const { loadRuntime, contextFor, statusForLmsError } = require('../lms/runtime');
+const lmsAccess = require('../services/lmsOrgAccess');
+
+function staffViewer(req) {
+  return lmsAccess.isStaffUser(req.user);
+}
+
+async function keepCourses(req, courses) {
+  const list = Array.isArray(courses) ? courses : [];
+  const allowed = await lmsAccess.filterCourseIds(
+    req.user.contact_id,
+    list.map((course) => course.id),
+    { staff: staffViewer(req) }
+  );
+  return list.filter((course) => allowed.has(String(course.id)));
+}
 
 router.use(requirePortal);
 
@@ -41,7 +56,7 @@ router.get('/courses', async (req, res, next) => {
     const context = await learnerContext(req);
     const { lms } = await loadRuntime();
     const shelf = await lms.myCourses(context);
-    res.json(shelf);
+    res.json(await keepCourses(req, shelf));
   } catch (err) { handleLmsError(err, res, next); }
 });
 
@@ -106,7 +121,8 @@ router.get('/catalogue', async (req, res, next) => {
      * which reads the whole pricing table every time. A course with no row is
      * free, which is the same assumption that endpoint makes.
      */
-    const ids = page.items.map((item) => item.id);
+    const visible = await keepCourses(req, page.items);
+    const ids = visible.map((item) => item.id);
     let pricing = new Map();
     if (ids.length > 0) {
       const [rows] = await db.query(
@@ -118,7 +134,7 @@ router.get('/catalogue', async (req, res, next) => {
 
     res.json({
       ...page,
-      items: page.items.map((item) => ({
+      items: visible.map((item) => ({
         ...item,
         pricing: pricing.get(item.id) || { access_type: 'free' },
       })),
@@ -136,6 +152,7 @@ router.get('/catalogue/facets', async (req, res, next) => {
 
 router.get('/courses/:slug', async (req, res, next) => {
   try {
+    await lmsAccess.assertSlug({ slug: req.params.slug, contactId: req.user.contact_id, staff: staffViewer(req) });
     const context = await learnerContext(req);
     const { lms } = await loadRuntime();
     const course = await lms.getCourse(context, req.params.slug);
@@ -146,6 +163,7 @@ router.get('/courses/:slug', async (req, res, next) => {
 
 router.get('/courses/:courseSlug/lessons/:lessonSlug', async (req, res, next) => {
   try {
+    await lmsAccess.assertSlug({ slug: req.params.courseSlug, contactId: req.user.contact_id, staff: staffViewer(req) });
     const context = await learnerContext(req);
     const { lms } = await loadRuntime();
     const lesson = await lms.getLesson(context, req.params.courseSlug, req.params.lessonSlug);
@@ -156,6 +174,7 @@ router.get('/courses/:courseSlug/lessons/:lessonSlug', async (req, res, next) =>
 
 router.post('/lessons/:id/complete', async (req, res, next) => {
   try {
+    await lmsAccess.assertLesson({ lessonId: req.params.id, contactId: req.user.contact_id, staff: staffViewer(req) });
     const context = await learnerContext(req);
     const { lms, store } = await loadRuntime();
     const result = await lms.completeLesson(context, req.params.id);
@@ -172,6 +191,7 @@ router.post('/lessons/:id/complete', async (req, res, next) => {
 
 router.post('/lessons/:id/uncomplete', async (req, res, next) => {
   try {
+    await lmsAccess.assertLesson({ lessonId: req.params.id, contactId: req.user.contact_id, staff: staffViewer(req) });
     const context = await learnerContext(req);
     const { lms } = await loadRuntime();
     await lms.uncompleteLesson(context, req.params.id);
@@ -181,6 +201,7 @@ router.post('/lessons/:id/uncomplete', async (req, res, next) => {
 
 router.get('/lessons/:id/quiz', async (req, res, next) => {
   try {
+    await lmsAccess.assertLesson({ lessonId: req.params.id, contactId: req.user.contact_id, staff: staffViewer(req) });
     const context = await learnerContext(req);
     const { lms } = await loadRuntime();
     const paper = await lms.getQuizPaper(context, req.params.id);
@@ -193,6 +214,7 @@ const progressSchema = z.object({ secondsWatched: z.number().min(0), lastPositio
 router.post('/lessons/:id/progress', async (req, res, next) => {
   try {
     const { secondsWatched, lastPositionSeconds } = progressSchema.parse(req.body);
+    await lmsAccess.assertLesson({ lessonId: req.params.id, contactId: req.user.contact_id, staff: staffViewer(req) });
     const context = await learnerContext(req);
     const { lms } = await loadRuntime();
     await lms.recordWatched(context, { lessonId: req.params.id, secondsWatched, lastPositionSeconds });
@@ -208,6 +230,7 @@ const submissionSchema = z.object({ bodyText: z.string().min(1).max(20000) });
 router.post('/lessons/:id/submissions', async (req, res, next) => {
   try {
     const { bodyText } = submissionSchema.parse(req.body);
+    await lmsAccess.assertLesson({ lessonId: req.params.id, contactId: req.user.contact_id, staff: staffViewer(req) });
     await learnerContext(req); // throws if this account has no linked contact
     const { store } = await loadRuntime();
     const found = await store.findLessonById(req.params.id);
@@ -252,6 +275,7 @@ router.post('/lessons/:id/submissions', async (req, res, next) => {
 
 router.get('/lessons/:id/submissions', async (req, res, next) => {
   try {
+    await lmsAccess.assertLesson({ lessonId: req.params.id, contactId: req.user.contact_id, staff: staffViewer(req) });
     await learnerContext(req);
     const [rows] = await db.query(
       `SELECT * FROM lms_lesson_submissions WHERE lesson_id = :id AND contact_id = :cid ORDER BY submitted_at DESC`,
@@ -265,6 +289,7 @@ router.get('/lessons/:id/submissions', async (req, res, next) => {
 // route above and routes/lms.js's grading route), never requested on demand.
 router.get('/courses/:slug/certificate', async (req, res, next) => {
   try {
+    await lmsAccess.assertSlug({ slug: req.params.slug, contactId: req.user.contact_id, staff: staffViewer(req) });
     await learnerContext(req);
     const { schema, db: lmsDb } = await loadRuntime();
     const { eq } = require('drizzle-orm');
@@ -281,6 +306,7 @@ router.get('/courses/:slug/certificate', async (req, res, next) => {
 
 router.get('/courses/:slug/certificate.pdf', async (req, res, next) => {
   try {
+    await lmsAccess.assertSlug({ slug: req.params.slug, contactId: req.user.contact_id, staff: staffViewer(req) });
     await learnerContext(req);
     const { schema, db: lmsDb } = await loadRuntime();
     const { eq } = require('drizzle-orm');
@@ -312,7 +338,7 @@ router.get('/transcript', async (req, res, next) => {
   try {
     const context = await learnerContext(req);
     const { lms } = await loadRuntime();
-    const shelf = await lms.myCourses(context);
+    const shelf = await keepCourses(req, await lms.myCourses(context));
 
     /*
      * Marks per course, not just one number across everything.
@@ -335,8 +361,10 @@ router.get('/transcript', async (req, res, next) => {
         GROUP BY m.course_id`,
       { id: req.user.contact_id },
     );
+    const allowedIds = new Set(shelf.map((course) => String(course.id)));
+    const visibleScores = scoreRows.filter((row) => allowedIds.has(String(row.courseId)));
     const marksByCourse = new Map(
-      scoreRows.map((row) => [row.courseId, {
+      visibleScores.map((row) => [row.courseId, {
         averageMark: row.averageMark === null ? null : Math.round(Number(row.averageMark)),
         markedCount: Number(row.markedCount),
       }]),
@@ -358,6 +386,7 @@ router.get('/transcript', async (req, res, next) => {
         ORDER BY cert.issued_at DESC`,
       { id: req.user.contact_id },
     );
+    const visibleCertificates = (certificates || []).filter((row) => allowedIds.has(String(row.courseId)));
 
     /*
      * Quiz results after the moment of sitting them.
@@ -375,7 +404,7 @@ router.get('/transcript', async (req, res, next) => {
       `SELECT a.score, a.passed, a.submitted_at AS submittedAt,
               q.title AS quizTitle, q.passing_score AS passingScore,
               l.title AS lessonTitle, l.slug AS lessonSlug,
-              c.title AS courseTitle, c.slug AS courseSlug
+              c.id AS courseId, c.title AS courseTitle, c.slug AS courseSlug
          FROM lms_quiz_attempts a
          JOIN lms_quizzes q ON q.id = a.quiz_id
          JOIN lms_lessons l ON l.id = q.lesson_id
@@ -386,6 +415,7 @@ router.get('/transcript', async (req, res, next) => {
         LIMIT 50`,
       { id: String(req.user.contact_id) },
     );
+    const visibleAttempts = (quizAttempts || []).filter((row) => allowedIds.has(String(row.courseId)));
 
     /*
      * What is still owed, and what is waiting on somebody else.
@@ -457,13 +487,13 @@ router.get('/transcript', async (req, res, next) => {
         ...course,
         ...(marksByCourse.get(course.id) ?? { averageMark: null, markedCount: 0 }),
       })),
-      certificates,
-      quizAttempts,
+      certificates: visibleCertificates,
+      quizAttempts: visibleAttempts,
       assignments,
       stats: {
         courseCount: shelf.length,
         lessonsCompleted,
-        certificateCount: certificates.length,
+        certificateCount: visibleCertificates.length,
         averageMark,
       },
     });
@@ -474,6 +504,7 @@ const attemptSchema = z.object({ answers: z.record(z.string(), z.string()) });
 router.post('/quizzes/:id/attempts', async (req, res, next) => {
   try {
     const { answers } = attemptSchema.parse(req.body);
+    await lmsAccess.assertQuiz({ quizId: req.params.id, contactId: req.user.contact_id, staff: staffViewer(req) });
     const context = await learnerContext(req);
     const { lms } = await loadRuntime();
     const result = await lms.submitAttempt(context, { quizId: req.params.id, answers });

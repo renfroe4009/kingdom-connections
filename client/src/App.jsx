@@ -83,6 +83,10 @@ import PortalPaymentMethods from './admin/pages/portal/PortalPaymentMethods.jsx'
 import PortalProfile from './admin/pages/portal/PortalProfile.jsx';
 import PortalResetPassword from './admin/pages/portal/PortalResetPassword.jsx';
 import PortalRegister from './admin/pages/portal/PortalRegister.jsx';
+import PortalOrganization from './admin/pages/portal/PortalOrganization.jsx';
+import SponsorsAdminPage from './admin/pages/SponsorsAdminPage.jsx';
+import CommissionsAdminPage from './admin/pages/CommissionsAdminPage.jsx';
+import FeedAdminPage from './admin/pages/FeedAdminPage.jsx';
 import PortalVerifyEmail from './admin/pages/portal/PortalVerifyEmail.jsx';
 import PortalGiving from './admin/pages/portal/PortalGiving.jsx';
 import PortalMembership from './admin/pages/portal/PortalMembership.jsx';
@@ -149,9 +153,10 @@ function Protected({ children, redirectTo = '/login', blockPortal = false }) {
 
 // Gate a route behind a permission — redirects to /admin/dashboard if not
 // allowed. Admin role always passes through.
-function PermissionRoute({ perm, children }) {
+function PermissionRoute({ perm, anyOf, children }) {
   const { can } = useAuth();
-  if (!can(perm)) return <Navigate to="/admin/dashboard" replace />;
+  const allowed = anyOf?.length ? anyOf.some((item) => can(item)) : can(perm);
+  if (!allowed) return <Navigate to="/admin/dashboard" replace />;
   return children;
 }
 
@@ -218,6 +223,7 @@ export default function App() {
         <Route path="subscriptions"      element={<PortalSubscriptions />} />
         <Route path="payment-methods"    element={<PortalPaymentMethods />} />
         <Route path="profile"            element={<PortalProfile />} />
+        <Route path="organization"       element={<PortalOrganization />} />
       </Route>
 
       <Route path="/admin" element={
@@ -250,6 +256,9 @@ export default function App() {
         <Route path="subscriptions"             element={<PermissionRoute perm="subscriptions.read"><SubscriptionsList /></PermissionRoute>} />
         <Route path="subscriptions/:id"         element={<PermissionRoute perm="subscriptions.read"><SubscriptionDetail /></PermissionRoute>} />
 
+        <Route path="fundraising/sponsors"      element={<PermissionRoute perm="partners.read"><SponsorsAdminPage /></PermissionRoute>} />
+        <Route path="fundraising/commissions"   element={<PermissionRoute anyOf={['commissions.manage', 'commissions.approve']}><CommissionsAdminPage /></PermissionRoute>} />
+        <Route path="fundraising/feed"          element={<PermissionRoute perm="partners.read"><FeedAdminPage /></PermissionRoute>} />
         <Route path="donations"                 element={<PermissionRoute perm="donations.read"><DonationsList /></PermissionRoute>} />
         <Route path="donations/funds"           element={<PermissionRoute perm="donations.read"><FundsList /></PermissionRoute>} />
         <Route path="donations/text-to-give"    element={<PermissionRoute perm="settings.manage"><TextToGiveSettingsPage /></PermissionRoute>} />

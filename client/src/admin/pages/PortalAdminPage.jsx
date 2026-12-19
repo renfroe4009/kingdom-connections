@@ -10,6 +10,8 @@ import FormErrorBanner from '../../components/FormErrorBanner.jsx';
 import { useConfirm } from '../../hooks/useConfirm.jsx';
 import { toast } from '../../components/Toast.jsx';
 import { parseApiError } from '../../utils/apiError.js';
+import { fetchHomeOrgEnabled } from '../../utils/homeOrgFlag.js';
+import ViewAsUserButton from '../components/ViewAsUserButton.jsx';
 
 export default function PortalAdminPage() {
   const { confirm, dialog: confirmDialog } = useConfirm();
@@ -19,12 +21,32 @@ export default function PortalAdminPage() {
   const [form, setForm] = useState({ contact_id: '', send_invite: true });
   const [created, setCreated] = useState(null);
   const [formError, setFormError] = useState('');
+  const [q, setQ] = useState('');
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [pageSize, setPageSize] = useState(50);
+  const [homeOrgOn, setHomeOrgOn] = useState(false);
+  const [linkUser, setLinkUser] = useState(null);
+  const [orgQuery, setOrgQuery] = useState('');
+  const [orgRows, setOrgRows] = useState([]);
 
   async function load() {
-    const { data } = await api.get('/portal/admin/users');
-    setRows(data.rows);
+    const { data } = await api.get('/portal/admin/users', { params: { q, page, pageSize: 50 } });
+    setRows(data.rows || []);
+    setTotal(Number(data.total || 0));
+    setPageSize(Number(data.pageSize || 50));
   }
-  useEffect(() => { load().catch(() => {}); }, []);
+  useEffect(() => { load().catch(() => {}); }, [q, page]);
+  useEffect(() => { fetchHomeOrgEnabled().then((row) => setHomeOrgOn(!!row.enabled)); }, []);
+  useEffect(() => {
+    if (!linkUser) return undefined;
+    const handle = window.setTimeout(() => {
+      api.get('/organizations', { params: { q: orgQuery, pageSize: 20 } })
+        .then((r) => setOrgRows(r.data.rows || []))
+        .catch(() => setOrgRows([]));
+    }, 200);
+    return () => window.clearTimeout(handle);
+  }, [linkUser, orgQuery]);
   useEffect(() => {
     api.get('/contacts', { params: { pageSize: 500 } }).then((r) => setContacts(r.data.rows)).catch(() => {});
   }, []);
@@ -43,6 +65,18 @@ export default function PortalAdminPage() {
       load();
     } catch (e) {
       setFormError(parseApiError(e, 'Failed to create portal user.'));
+    }
+  }
+
+  async function setOrganization(user, organizationId) {
+    try {
+      await api.patch(`/portal/admin/users/${user.id}/organization`, { organization_id: organizationId });
+      setLinkUser(null);
+      setOrgQuery('');
+      toast(organizationId ? 'Organization linked' : 'Organization unlinked', 'success');
+      load();
+    } catch (e) {
+      toast(parseApiError(e, 'Could not update the organization'), 'error');
     }
   }
 
@@ -76,6 +110,7 @@ export default function PortalAdminPage() {
 
       <div className="card">
         <div className="card-body">
+          <input className="form-control mb-3" placeholder="Search email, contact, or organization" value={q} onChange={(e) => { setPage(1); setQ(e.target.value); }} />
           <div className="table-responsive">
             <table className="table table-hover align-middle mb-0">
               <thead>
@@ -96,7 +131,16 @@ export default function PortalAdminPage() {
                         {u.is_active ? 'active' : 'revoked'}
                       </span>
                     </td>
-                    <td>
+                    <td className="text-end">
+                      {homeOrgOn && u.contact_id && (
+                        <button className="btn btn-sm btn-light me-1" onClick={() => { setOrgQuery(''); setLinkUser(u); }}>
+                          {u.organization_id ? 'Change org' : 'Link org'}
+                        </button>
+                      )}
+                      {homeOrgOn && u.organization_id && (
+                        <button className="btn btn-sm btn-light me-1" onClick={() => setOrganization(u, null)}>Unlink</button>
+                      )}
+                      {homeOrgOn && u.is_active && <ViewAsUserButton userId={u.id} className="btn btn-sm btn-light me-1" />}
                       {u.is_active && (
                         <button className="btn btn-sm btn-light text-danger" onClick={() => revoke(u.id)}>
                           Revoke
@@ -108,6 +152,13 @@ export default function PortalAdminPage() {
                 {rows.length === 0 && <tr><td colSpan="6"><div className="empty-state">No portal users yet.</div></td></tr>}
               </tbody>
             </table>
+          </div>
+          <div className="d-flex justify-content-between align-items-center mt-3">
+            <span className="small text-muted">{total} portal users</span>
+            <div className="btn-group">
+              <button type="button" className="btn btn-sm btn-light" disabled={page <= 1} onClick={() => setPage((n) => n - 1)}>Previous</button>
+              <button type="button" className="btn btn-sm btn-light" disabled={page * pageSize >= total} onClick={() => setPage((n) => n + 1)}>Next</button>
+            </div>
           </div>
         </div>
       </div>
@@ -136,6 +187,18 @@ export default function PortalAdminPage() {
           <label className="form-check-label" htmlFor="sendInvite">
             Email the customer their sign-in credentials
           </label>
+        </div>
+      </Modal>
+      <Modal show={!!linkUser} onClose={() => setLinkUser(null)} title="Link organization"
+        footer={<button className="btn btn-light" onClick={() => setLinkUser(null)}>Close</button>}>
+        <p className="small text-muted">This sets the contact’s organization. It does not change their Home Org.</p>
+        <input className="form-control mb-2" placeholder="Type to search organizations" value={orgQuery} onChange={(e) => setOrgQuery(e.target.value)} />
+        <div className="list-group">
+          {orgRows.map((org) => (
+            <button type="button" key={org.id} className="list-group-item list-group-item-action" onClick={() => setOrganization(linkUser, org.id)}>
+              {org.name}
+            </button>
+          ))}
         </div>
       </Modal>
       {confirmDialog}

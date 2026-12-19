@@ -510,6 +510,8 @@ const addMemberSchema = z.object({ contactId: z.number().int().positive() });
 router.post('/cohorts/:id/members', requirePermission('lms.write'), async (req, res, next) => {
   try {
     const { contactId } = addMemberSchema.parse(req.body);
+    const lmsAccess = require('../services/lmsOrgAccess');
+    await lmsAccess.assertCohortEnrollment({ cohortId: req.params.id, contactId });
     const context = await contextFor(viewerIdFor(req.user), 'admin');
     const { lms } = await loadRuntime();
     await lms.addMember(context, req.params.id, String(contactId));

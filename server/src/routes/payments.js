@@ -761,6 +761,9 @@ router.post('/public/ach-charge/:invoiceId', publicPaymentLimiter, express.urlen
         { id: invoiceId, amt: chargeAmount }
       );
     }
+    if (resolvedStatus === 'captured' || resolvedStatus === 'refunded' || resolvedStatus === 'voided') {
+      await require('../services/commissionHooks').afterPaymentStatus(paymentId, resolvedStatus);
+    }
 
     // ACH settles over 1-3 business days rather than approving instantly —
     // a healthy debit comes back 'pending' (Valor's IPN webhook flips it to
@@ -1003,6 +1006,21 @@ async function completeMembershipACH({ cfg, d, achFields }) {
   const { ensureConstituentTag, notifyMembershipEvent } = require('../services/constituents');
   await ensureConstituentTag(contactId, 'Member');
   await notifyMembershipEvent('membership.started', contactId, { tierName: tier.name, amount });
+  const hasSponsor = d && Object.prototype.hasOwnProperty.call(d, 'sponsor');
+  if (d.partner || d.code || hasSponsor) {
+    try {
+      const { attributeSignup } = require('../services/homeOrg');
+      await attributeSignup({
+        contactId,
+        partner: d.partner,
+        code: d.code,
+        ...(hasSponsor ? { sponsor: d.sponsor } : {}),
+      });
+    } catch (_err) { /* attribution must not fail a captured membership */ }
+  }
+  if (result.status === 'captured' || result.status === 'refunded' || result.status === 'voided') {
+    await require('../services/commissionHooks').afterPaymentStatus(result.paymentId, result.status);
+  }
   return { ok: true, subscriptionId: result.subscriptionId, status: result.status };
 }
 
@@ -1106,6 +1124,8 @@ async function completeLmsACH({ cfg, d, achFields }) {
   const donor = d.donor || {};
   if (!donor.email) return { ok: false, error: 'Donor email is required' };
   const contactId = await upsertContactFromDonor(donor, 'lms_course_signup');
+  const lmsAccess = require('../services/lmsOrgAccess');
+  await lmsAccess.assertEnrollment({ contactId, courseId: course.id });
   const donorFullName = `${donor.first_name || ''} ${donor.last_name || ''}`.trim();
   const { vaultProfileId, vaultId, achProfileId } = await vaultACHAccount(cfg, {
     contactId, organizationId: null, customerName: donorFullName || 'Learner',
@@ -1365,6 +1385,10 @@ router.post('/public/confirm/:invoiceId', publicPaymentLimiter, express.json(), 
         cip, billing,
         id: pending.id });
 
+    if (resolvedStatus === 'captured' || resolvedStatus === 'refunded' || resolvedStatus === 'voided') {
+      await require('../services/commissionHooks').afterPaymentStatus(pending.id, resolvedStatus);
+    }
+
     // Only recalculate invoice totals for successful payments.
     const after = resolvedStatus === 'captured' || resolvedStatus === 'authorized'
       ? await refreshInvoiceAfterPayment(invoiceId)
@@ -1495,7 +1519,9 @@ router.post('/webhook/authnet', express.raw({ type: '*/*', limit: '1mb' }), asyn
               batch_id = :batch,
               amount = :amount,
               processor_response = CAST(:pr AS JSON),
-              received_at = NOW()
+              received_at = NOW(),
+              refunded_at = CASE WHEN :status = 'refunded' THEN COALESCE(refunded_at, NOW()) ELSE refunded_at END,
+              voided_at = CASE WHEN :status = 'voided' THEN COALESCE(voided_at, NOW()) ELSE voided_at END
         WHERE id = :id`,
       {
         status,
@@ -1519,6 +1545,9 @@ router.post('/webhook/authnet', express.raw({ type: '*/*', limit: '1mb' }), asyn
         id: pending.id,
       }
     );
+    if (status === 'captured' || status === 'refunded' || status === 'voided') {
+      await require('../services/commissionHooks').afterPaymentStatus(pending.id, status);
+    }
     await refreshInvoiceAfterPayment(pending.invoice_id);
     await logActivity({
       entityType: 'invoice', entityId: pending.invoice_id,
@@ -1646,7 +1675,9 @@ router.post('/webhook/valor',
                 quickbooks_synced = COALESCE(:qb, quickbooks_synced),
                 quickbooks_txn_id = COALESCE(:qbid, quickbooks_txn_id),
                 processor_response = CAST(:pr AS JSON),
-                received_at = NOW()
+                received_at = NOW(),
+                refunded_at = CASE WHEN :status = 'refunded' THEN COALESCE(refunded_at, NOW()) ELSE refunded_at END,
+                voided_at = CASE WHEN :status = 'voided' THEN COALESCE(voided_at, NOW()) ELSE voided_at END
           WHERE id = :id`,
         {
           status,
@@ -1675,6 +1706,9 @@ router.post('/webhook/valor',
           await tagInvoicePaymentAsDonation(pending.id);
           await maybeSendReceiptEmail(pending.id);
         })();
+      }
+      if (status === 'captured' || status === 'refunded' || status === 'voided') {
+        await require('../services/commissionHooks').afterPaymentStatus(pending.id, status);
       }
       await logActivity({
         entityType: 'invoice', entityId: pending.invoice_id,
@@ -2077,6 +2111,7 @@ router.post('/:id/capture', requirePermission('payments.write'), async (req, res
               received_at = COALESCE(received_at, NOW())
         WHERE id = :id`,
       { tid: txnId, amt: amount, last4, brand, id });
+    await require('../services/commissionHooks').afterPaymentStatus(id, 'captured');
 
     const after = await refreshInvoiceAfterPayment(pay.invoice_id);
     (async () => {
@@ -2228,7 +2263,9 @@ router.post('/:id/refresh', requirePermission('payments.write'), async (req, res
               batch_id = COALESCE(:batch, batch_id),
               amount = COALESCE(:amount, amount),
               processor_response = CAST(:pr AS JSON),
-              received_at = COALESCE(received_at, NOW())
+              received_at = COALESCE(received_at, NOW()),
+              refunded_at = CASE WHEN :status = 'refunded' THEN COALESCE(refunded_at, NOW()) ELSE refunded_at END,
+              voided_at = CASE WHEN :status = 'voided' THEN COALESCE(voided_at, NOW()) ELSE voided_at END
         WHERE id = :id`,
       {
         status: mapped.status || null,
@@ -2250,6 +2287,9 @@ router.post('/:id/refresh', requirePermission('payments.write'), async (req, res
         id,
       }
     );
+    if (mapped.status === 'captured' || mapped.status === 'refunded' || mapped.status === 'voided') {
+      await require('../services/commissionHooks').afterPaymentStatus(id, mapped.status);
+    }
     // Invoice balance may have shifted — recompute if the status moved into
     // captured/authorized (or out of it via voided/refunded).
     await refreshInvoiceAfterPayment(pay.invoice_id);
@@ -2318,9 +2358,11 @@ router.post('/:id/void', requirePermission('payments.write'), async (req, res, n
     await db.query(
       `UPDATE payments
           SET status = 'voided',
+              voided_at = COALESCE(voided_at, NOW()),
               processor_message = :msg
         WHERE id = :id`,
       { msg: processorMessage, id });
+    await require('../services/commissionHooks').afterPaymentStatus(id, 'voided');
     // Voided transactions don't count toward amount_paid, so recompute the
     // invoice balance.
     await refreshInvoiceAfterPayment(pay.invoice_id);
@@ -2410,6 +2452,7 @@ router.post('/:id/refund', requirePermission('payments.write'), async (req, res,
               refund_txn_id = :txn
         WHERE id = :id`,
       { amt: refundAmount, txn: refundTxnId, id });
+    await require('../services/commissionHooks').afterPaymentStatus(id, 'refunded');
     await refreshInvoiceAfterPayment(pay.invoice_id);
     await logActivity({
       userId: req.user.id, entityType: 'invoice', entityId: pay.invoice_id,

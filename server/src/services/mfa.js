@@ -37,6 +37,7 @@ const { encrypt, decrypt } = require('./secretsCrypto');
 // Mirrors the audit's §7 policy list exactly.
 const MFA_MANDATORY_PERMISSIONS = new Set([
   'users.manage', 'roles.manage', 'payments.write', 'donations.write', 'settings.manage',
+  'commissions.manage', 'commissions.approve',
 ]);
 
 async function isMfaEnabledOrgWide() {

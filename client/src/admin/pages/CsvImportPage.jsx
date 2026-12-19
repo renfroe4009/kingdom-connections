@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import api from '../../api/client.js';
 import PageHeader from '../../components/PageHeader.jsx';
+import { fetchHomeOrgEnabled } from '../../utils/homeOrgFlag.js';
 
 const CONTACT_FIELDS = [
   'first_name', 'last_name', 'email', 'phone', 'mobile', 'title',
@@ -21,8 +22,11 @@ export default function CsvImportPage() {
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState(null);
   const [jobs, setJobs] = useState([]);
+  const [homeOrgOn, setHomeOrgOn] = useState(false);
 
-  const targets = entityType === 'contact' ? CONTACT_FIELDS : ORG_FIELDS;
+  const targets = entityType === 'contact'
+    ? (homeOrgOn ? [...CONTACT_FIELDS, 'home_org'] : CONTACT_FIELDS)
+    : ORG_FIELDS;
 
   async function loadJobs() {
     try {
@@ -31,6 +35,7 @@ export default function CsvImportPage() {
     } catch { /* noop */ }
   }
   useEffect(() => { loadJobs(); }, []);
+  useEffect(() => { fetchHomeOrgEnabled().then((flag) => setHomeOrgOn(flag.enabled)); }, []);
 
   function onFile(f) {
     setFile(f);
@@ -68,17 +73,18 @@ export default function CsvImportPage() {
     return out.map((s) => s.trim());
   }
 
-  async function runImport() {
+  async function runImport(dryRun) {
     if (!file) return;
     setRunning(true); setResult(null);
     const fd = new FormData();
     fd.append('file', file);
     fd.append('entity_type', entityType);
     fd.append('mapping', JSON.stringify(mapping));
+    if (dryRun) fd.append('dry_run', '1');
     try {
       const { data } = await api.post('/import/csv', fd, { headers: { 'Content-Type': 'multipart/form-data' } });
       setResult(data);
-      loadJobs();
+      if (!dryRun) loadJobs();
     } catch (e) {
       setResult({ error: e.response?.data?.error || 'Import failed' });
     } finally { setRunning(false); }
@@ -127,8 +133,11 @@ export default function CsvImportPage() {
                 </table>
               </div>
 
-              <div className="d-flex justify-content-end mt-3">
-                <button className="btn btn-primary" onClick={runImport} disabled={running}>
+              <div className="d-flex justify-content-end gap-2 mt-3">
+                <button className="btn btn-light" onClick={() => runImport(true)} disabled={running}>
+                  {running ? 'Working…' : 'Preview'}
+                </button>
+                <button className="btn btn-primary" onClick={() => runImport(false)} disabled={running}>
                   {running ? 'Importing…' : 'Run Import'}
                 </button>
               </div>
@@ -137,8 +146,26 @@ export default function CsvImportPage() {
 
           {result && (
             <div className={`alert ${result.error ? 'alert-danger' : 'alert-success'} mt-3`}>
-              {result.error ? result.error : (
-                <>Imported <strong>{result.imported}</strong> rows · <strong>{result.skipped || 0}</strong> skipped · <strong>{result.errors?.length || 0}</strong> errors.</>
+              {result.error ? result.error : result.dry_run ? (
+                <>
+                  Preview: <strong>{result.would_succeed}</strong> would import · <strong>{result.would_fail}</strong> would fail.
+                  {result.rows?.length > 0 && (
+                    <ul className="mb-0 mt-2 small">
+                      {result.rows.slice(0, 20).map((row) => (
+                        <li key={row.row}>
+                          Row {row.row}: {row.status === 'ok'
+                            ? `Home Org ${row.home_org_name || 'Kingdom Direct'}${row.organization_id ? ` · billing org #${row.organization_id}` : ''}`
+                            : row.message}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </>
+              ) : (
+                <>Imported <strong>{result.success}</strong> rows · <strong>{result.failed || 0}</strong> failed
+                  {result.home_org_assigned ? <> · <strong>{result.home_org_assigned}</strong> Home Org assignments</> : null}
+                  {result.errors?.length ? <> · <strong>{result.errors.length}</strong> errors</> : null}.
+                </>
               )}
             </div>
           )}
@@ -158,7 +185,7 @@ export default function CsvImportPage() {
                     <td>{j.entity_type}</td>
                     <td>{j.filename}</td>
                     <td className="text-end">{j.total_rows}</td>
-                    <td className="text-end">{j.imported_rows}</td>
+                    <td className="text-end">{j.success_rows}</td>
                     <td><span className={`badge bg-${j.status === 'completed' ? 'success' : j.status === 'failed' ? 'danger' : 'warning'}-subtle text-${j.status === 'completed' ? 'success' : j.status === 'failed' ? 'danger' : 'warning'}`}>{j.status}</span></td>
                   </tr>
                 ))}

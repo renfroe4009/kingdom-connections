@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { NavLink, Outlet, useNavigate, Link, useLocation } from 'react-router-dom';
+import FundraisingTabs from './FundraisingTabs.jsx';
 import { useAuth } from '../../auth/AuthContext.jsx';
 import { useTheme } from '../../theme/ThemeContext.jsx';
 import BrandMark from './BrandMark.jsx';
@@ -9,7 +10,9 @@ import { useConfirm } from '../../hooks/useConfirm.jsx';
 import { useAdminTheme } from '../../hooks/useAdminTheme.js';
 import { IntegrationsProvider } from '../context/IntegrationsContext.jsx';
 import { ModuleConfigProvider, useModuleConfig } from '../context/ModuleConfigContext.jsx';
-import { SECTIONS, adminItems } from '../navConfig.js';
+import { SECTIONS, adminItems, visibleNavItems } from '../navConfig.js';
+import { fetchHomeOrgEnabled } from '../../utils/homeOrgFlag.js';
+import NotificationBell from '../../components/NotificationBell.jsx';
 
 // `children` turns an item into a collapsible group with sub-links beneath it.
 // Permissions on children are evaluated independently from the parent.
@@ -82,7 +85,7 @@ function NavGroup({ item, can, isItemEnabled }) {
                 className={({ isActive }) =>
                   'sidebar-link primary-hover-bg' + (isActive ? ' active' : '')
                 }
-              >
+                    >
                 <span className="aside-icon p-2 rounded-1" style={{ background: 'var(--secondary-subtle)', color: 'var(--secondary)' }}>
                   <iconify-icon icon={c.icon} class="fs-6"></iconify-icon>
                 </span>
@@ -104,12 +107,19 @@ function AppLayoutInner() {
   const navigate = useNavigate();
   const location = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [homeOrgOn, setHomeOrgOn] = useState(false);
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
   const dropdownRef = useRef(null);
   const moduleScrollRef = useRef(null);
   const [moduleScroll, setModuleScroll] = useState({ canLeft: false, canRight: false });
   const { confirm, dialog: confirmDialog } = useConfirm();
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchHomeOrgEnabled().then((row) => { if (!cancelled) setHomeOrgOn(!!row.enabled); });
+    return () => { cancelled = true; };
+  }, []);
 
   const visibleSections = SECTIONS.filter((s) => isSectionEnabled(s.key));
   const activeSectionKey = matchSection(location.pathname);
@@ -193,7 +203,7 @@ function AppLayoutInner() {
 
       <aside className="left-sidebar with-vertical">
         <div className="brand-logo d-flex align-items-center justify-content-center w-100" style={{ padding: 10 }}>
-          <BrandMark size="sm" linkHome />
+          <BrandMark size="sm" linkHome homeTo="/admin/dashboard" />
         </div>
 
         {/* Module / section switcher — mobile only. Desktop keeps its version in the
@@ -219,12 +229,26 @@ function AppLayoutInner() {
                   background: active ? 'var(--bs-dark, #111)' : 'transparent',
                   color: active ? '#fff' : 'inherit',
                 }}
-              >
+                    >
                 <iconify-icon icon={s.icon} class="fs-6"></iconify-icon>
                 {s.label}
               </button>
             );
           })}
+          {/* Opens the public website in a new tab; sits right after Reports. */}
+          <a
+            href="/"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="btn btn-sm d-flex align-items-center gap-2 flex-shrink-0"
+            style={{ borderRadius: 20, padding: '6px 14px', fontWeight: 600, whiteSpace: 'nowrap', border: '1px solid var(--border-warm)', background: 'transparent', color: 'inherit' }}
+            title="Open the public website in a new tab"
+            data-testid="view-website"
+          >
+            <iconify-icon icon="solar:global-line-duotone" class="fs-6"></iconify-icon>
+            View Website
+            <iconify-icon icon="solar:arrow-right-up-line-duotone" class="fs-6"></iconify-icon>
+          </a>
         </div>
 
         <div className="scroll-sidebar">
@@ -234,7 +258,7 @@ function AppLayoutInner() {
                 <i className="ti ti-dots nav-small-cap-icon fs-4"></i>
                 <span className="hide-menu">{activeSection.label}</span>
               </li>
-              {activeSection.items.filter((n) => (!n.perm || can(n.perm)) && isItemEnabled(n.to)).map((n) => (
+              {visibleNavItems(activeSection.items, { can, isItemEnabled, homeOrgOn }).map((n) => (
                 n.children
                   ? <NavGroup key={n.to} item={n} can={can} isItemEnabled={isItemEnabled} />
                   : (
@@ -310,7 +334,7 @@ function AppLayoutInner() {
                     </button>
                   </li>
                   <li className="nav-item d-1300-none">
-                    <BrandMark size="sm" linkHome />
+                    <BrandMark size="sm" linkHome homeTo="/admin/dashboard" />
                   </li>
                 </ul>
 
@@ -370,6 +394,20 @@ function AppLayoutInner() {
                         </button>
                       );
                     })}
+                    {/* Opens the public website in a new tab; sits right after Reports. */}
+                    <a
+                      href="/"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="btn btn-sm d-flex align-items-center gap-2 flex-shrink-0"
+                      style={{ borderRadius: 20, padding: '6px 16px', fontWeight: 600, whiteSpace: 'nowrap', border: '1px solid var(--border-warm)', background: 'transparent', color: 'inherit' }}
+                      title="Open the public website in a new tab"
+                      data-testid="view-website"
+                    >
+                      <iconify-icon icon="solar:global-line-duotone" class="fs-6"></iconify-icon>
+                      View Website
+                      <iconify-icon icon="solar:arrow-right-up-line-duotone" class="fs-6"></iconify-icon>
+                    </a>
                   </div>
                   {moduleScroll.canRight && (
                     <button
@@ -412,6 +450,11 @@ function AppLayoutInner() {
                       ></iconify-icon>
                     </button>
                   </li>
+                  {can('partners.read') && (
+                    <li className="nav-item">
+                      <NotificationBell apiBase="/partners/notifications" />
+                    </li>
+                  )}
                   <li className="nav-item" style={{ position: 'relative' }} ref={dropdownRef}>
                       <button
                         type="button"
@@ -533,6 +576,7 @@ function AppLayoutInner() {
             </header>
 
             <main style={{ padding: '24px 8px' }}>
+              {activeSectionKey === 'fundraising' && <FundraisingTabs />}
               <Outlet />
             </main>
           </div>

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import api from '../../../api/client.js';
 import { parseApiError } from '../../../utils/apiError.js';
+import MyLearning from '../../../components/MyLearning.jsx';
 
 export default function PortalLearning() {
   const [rows, setRows] = useState([]);
@@ -21,7 +22,9 @@ export default function PortalLearning() {
         <h3 className="fw-bolder mb-1">My Learning</h3>
         <Link to="/portal/learning/transcript" className="small">My transcript</Link>
       </div>
-      <p className="text-muted">Courses you've been enrolled in.</p>
+      <p className="text-muted">Classes from your feed, and courses you've been enrolled in.</p>
+      <MyLearning variant="page" />
+      <h4 className="h6 text-uppercase text-muted">Courses</h4>
 
       {error && <div className="alert alert-danger">{error}</div>}
       {!error && !loading && rows.length === 0 && (

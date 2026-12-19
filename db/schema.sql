@@ -15,7 +15,7 @@ DROP TABLE IF EXISTS `activities`;
 CREATE TABLE `activities` (
   `id` int unsigned NOT NULL AUTO_INCREMENT,
   `user_id` int unsigned DEFAULT NULL,
-  `entity_type` enum('contact','organization','deal','task','user','invoice','payment','subscription','recurring_invoice','volunteer_compliance_item','role') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `entity_type` enum('contact','organization','deal','task','user','invoice','payment','subscription','recurring_invoice','volunteer_compliance_item','role','org_post','org_comment','prayer_request','content_report','library_submission') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
   `entity_id` int unsigned NOT NULL,
   `action` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
   `description` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
@@ -383,15 +383,21 @@ CREATE TABLE `contacts` (
   `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   `google_drive_folder_id` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT 'Google Shared Drive folder ID linked to this contact',
+  `home_org_id` int unsigned DEFAULT NULL COMMENT 'Kingdom Partner Home Org. NULL means Kingdom Direct. Not the billing org.',
+  `home_org_set_at` datetime DEFAULT NULL,
+  `home_org_source` enum('signup_link','code','admin','import','migration','self_select','default_org') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   PRIMARY KEY (`id`),
   KEY `idx_contacts_org` (`organization_id`),
   KEY `idx_contacts_owner` (`owner_id`),
   KEY `idx_contacts_email` (`email`),
   KEY `idx_contacts_name` (`last_name`,`first_name`),
   KEY `idx_contacts_merged_into` (`merged_into_id`),
+  KEY `idx_contacts_home_org` (`home_org_id`),
+  KEY `idx_contacts_home_org_name` (`home_org_id`,`last_name`,`first_name`),
   CONSTRAINT `fk_contacts_merged_into` FOREIGN KEY (`merged_into_id`) REFERENCES `contacts` (`id`) ON DELETE SET NULL,
   CONSTRAINT `fk_contacts_org` FOREIGN KEY (`organization_id`) REFERENCES `organizations` (`id`) ON DELETE SET NULL,
-  CONSTRAINT `fk_contacts_owner` FOREIGN KEY (`owner_id`) REFERENCES `users` (`id`) ON DELETE SET NULL
+  CONSTRAINT `fk_contacts_owner` FOREIGN KEY (`owner_id`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_contacts_home_org` FOREIGN KEY (`home_org_id`) REFERENCES `organizations` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 DROP TABLE IF EXISTS `csv_import_jobs`;
@@ -1499,6 +1505,7 @@ CREATE TABLE `payments` (
   `processor_response` json DEFAULT NULL,
   `received_at` datetime DEFAULT NULL,
   `refunded_at` datetime DEFAULT NULL,
+  `voided_at` datetime DEFAULT NULL,
   `refund_amount` decimal(14,2) DEFAULT NULL,
   `refund_txn_id` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `receipt_token` char(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
@@ -1513,6 +1520,7 @@ CREATE TABLE `payments` (
   KEY `fk_pay_user` (`recorded_by`),
   KEY `idx_pay_batch` (`batch_id`),
   KEY `idx_pay_settle` (`settled_at`),
+  KEY `idx_pay_received` (`received_at`),
   KEY `fk_payments_vault` (`vault_profile_id`),
   CONSTRAINT `fk_pay_invoice` FOREIGN KEY (`invoice_id`) REFERENCES `invoices` (`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_pay_user` FOREIGN KEY (`recorded_by`) REFERENCES `users` (`id`) ON DELETE SET NULL,
@@ -2010,6 +2018,9 @@ CREATE TABLE `subscriptions` (
   `vault_profile_id` int DEFAULT NULL,
   `fund_id` int unsigned DEFAULT NULL,
   `membership_tier_id` int unsigned DEFAULT NULL,
+  `sponsor_org_id` int unsigned DEFAULT NULL,
+  `sponsor_locked_at` datetime DEFAULT NULL,
+  `sponsor_source` enum('home_org','kingdom_direct','backfill') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   PRIMARY KEY (`id`),
   KEY `idx_sub_contact` (`contact_id`),
   KEY `idx_sub_org` (`organization_id`),
@@ -2019,12 +2030,15 @@ CREATE TABLE `subscriptions` (
   KEY `fk_subscriptions_vault` (`vault_profile_id`),
   KEY `fk_subscriptions_fund` (`fund_id`),
   KEY `fk_subscriptions_tier` (`membership_tier_id`),
+  KEY `idx_sub_membership_contact` (`membership_tier_id`,`contact_id`),
+  KEY `idx_sub_sponsor` (`sponsor_org_id`),
   CONSTRAINT `fk_sub_contact` FOREIGN KEY (`contact_id`) REFERENCES `contacts` (`id`) ON DELETE SET NULL,
   CONSTRAINT `fk_sub_org` FOREIGN KEY (`organization_id`) REFERENCES `organizations` (`id`) ON DELETE SET NULL,
   CONSTRAINT `fk_sub_owner` FOREIGN KEY (`owner_id`) REFERENCES `users` (`id`) ON DELETE SET NULL,
   CONSTRAINT `fk_subscriptions_fund` FOREIGN KEY (`fund_id`) REFERENCES `funds` (`id`) ON DELETE SET NULL,
   CONSTRAINT `fk_subscriptions_tier` FOREIGN KEY (`membership_tier_id`) REFERENCES `membership_tiers` (`id`) ON DELETE SET NULL,
-  CONSTRAINT `fk_subscriptions_vault` FOREIGN KEY (`vault_profile_id`) REFERENCES `vault_profiles` (`id`) ON DELETE SET NULL
+  CONSTRAINT `fk_subscriptions_vault` FOREIGN KEY (`vault_profile_id`) REFERENCES `vault_profiles` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_sub_sponsor` FOREIGN KEY (`sponsor_org_id`) REFERENCES `organizations` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 DROP TABLE IF EXISTS `tags`;
@@ -2354,6 +2368,657 @@ CREATE TABLE `website_versions` (
   CONSTRAINT `fk_website_versions_page` FOREIGN KEY (`page_id`) REFERENCES `website_pages` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `partner_signup_links`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `partner_signup_links` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `organization_id` int unsigned NOT NULL,
+  `code` varchar(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `label` varchar(120) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `is_active` tinyint(1) NOT NULL DEFAULT '1',
+  `expires_at` datetime DEFAULT NULL,
+  `default_tier_id` int unsigned DEFAULT NULL,
+  `use_count` int unsigned NOT NULL DEFAULT '0',
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_partner_signup_links_code` (`code`),
+  KEY `idx_partner_signup_links_org` (`organization_id`),
+  CONSTRAINT `fk_partner_signup_links_org` FOREIGN KEY (`organization_id`) REFERENCES `organizations` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_partner_signup_links_tier` FOREIGN KEY (`default_tier_id`) REFERENCES `membership_tiers` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `partner_profiles`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `partner_profiles` (
+  `organization_id` int unsigned NOT NULL,
+  `status` enum('invited','active','paused','ended') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'invited',
+  `slug` varchar(80) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `signup_code` varchar(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `program_start_date` date DEFAULT NULL,
+  `requires_review` tinyint(1) NOT NULL DEFAULT '1',
+  `primary_contact_id` int unsigned DEFAULT NULL,
+  `primary_contact_name` varchar(150) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `primary_contact_title` varchar(150) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `agreement_signed_at` date DEFAULT NULL,
+  `w9_received_at` date DEFAULT NULL,
+  `payment_method_note` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `is_public` tinyint(1) NOT NULL DEFAULT '0',
+  `public_description` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `logo_url` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `is_default_home_org` tinyint(1) NOT NULL DEFAULT '0',
+  `card_editor_contact_id` int unsigned DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`organization_id`),
+  UNIQUE KEY `uq_partner_profiles_slug` (`slug`),
+  UNIQUE KEY `uq_partner_profiles_signup_code` (`signup_code`),
+  KEY `idx_partner_profiles_status` (`status`),
+  KEY `idx_partner_profiles_public` (`is_public`,`status`),
+  KEY `idx_partner_profiles_default_home` (`is_default_home_org`),
+  KEY `idx_partner_profiles_primary_contact` (`primary_contact_id`),
+  KEY `idx_partner_profiles_card_editor` (`card_editor_contact_id`),
+  CONSTRAINT `fk_partner_profiles_org` FOREIGN KEY (`organization_id`) REFERENCES `organizations` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_partner_profiles_contact` FOREIGN KEY (`primary_contact_id`) REFERENCES `contacts` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_partner_profiles_card_editor` FOREIGN KEY (`card_editor_contact_id`) REFERENCES `contacts` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `home_org_history`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `home_org_history` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `contact_id` int unsigned NOT NULL,
+  `from_org_id` int unsigned DEFAULT NULL,
+  `to_org_id` int unsigned DEFAULT NULL,
+  `changed_by` int unsigned DEFAULT NULL,
+  `source` enum('signup_link','code','admin','import','migration','self_select','default_org') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `reason` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `changed_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_home_org_history_contact` (`contact_id`,`changed_at`),
+  KEY `idx_home_org_history_to` (`to_org_id`),
+  KEY `idx_home_org_history_org_changed` (`to_org_id`,`changed_at`),
+  CONSTRAINT `fk_home_org_history_contact` FOREIGN KEY (`contact_id`) REFERENCES `contacts` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_home_org_history_from` FOREIGN KEY (`from_org_id`) REFERENCES `organizations` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_home_org_history_to` FOREIGN KEY (`to_org_id`) REFERENCES `organizations` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_home_org_history_user` FOREIGN KEY (`changed_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `org_portal_roles`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `org_portal_roles` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `organization_id` int unsigned NOT NULL,
+  `user_id` int unsigned NOT NULL,
+  `role` enum('admin','viewer') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'viewer',
+  `updated_by` int unsigned DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_org_portal_user` (`organization_id`,`user_id`),
+  KEY `idx_org_portal_roles_user` (`user_id`),
+  CONSTRAINT `fk_org_portal_roles_org` FOREIGN KEY (`organization_id`) REFERENCES `organizations` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_org_portal_roles_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_org_portal_roles_updater` FOREIGN KEY (`updated_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `schema_migrations`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `schema_migrations` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `name` varchar(190) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `applied_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_schema_migrations_name` (`name`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `org_follows`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `org_follows` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `contact_id` int unsigned NOT NULL,
+  `organization_id` int unsigned NOT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_org_follows_contact_org` (`contact_id`,`organization_id`),
+  KEY `idx_org_follows_org` (`organization_id`),
+  CONSTRAINT `fk_org_follows_contact` FOREIGN KEY (`contact_id`) REFERENCES `contacts` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_org_follows_org` FOREIGN KEY (`organization_id`) REFERENCES `organizations` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `lms_org_course_access`;
+DROP TABLE IF EXISTS `org_library_submissions`;
+DROP TABLE IF EXISTS `dashboard_notifications`;
+DROP TABLE IF EXISTS `content_reports`;
+DROP TABLE IF EXISTS `org_post_rsvps`;
+DROP TABLE IF EXISTS `org_learning_badges`;
+DROP TABLE IF EXISTS `org_post_progress`;
+DROP TABLE IF EXISTS `org_post_comments`;
+DROP TABLE IF EXISTS `org_post_amens`;
+DROP TABLE IF EXISTS `prayer_requests`;
+DROP TABLE IF EXISTS `org_moderation_settings`;
+DROP TABLE IF EXISTS `kc_feed_settings`;
+DROP TABLE IF EXISTS `org_posts`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `org_posts` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `organization_id` int unsigned DEFAULT NULL,
+  `credit_organization_id` int unsigned DEFAULT NULL,
+  `scope` enum('org','global') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `post_type` enum('prayer','class','announcement','event') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `title` varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `body` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `image_url` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `link_url` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `event_starts_at` datetime DEFAULT NULL,
+  `event_ends_at` datetime DEFAULT NULL,
+  `event_location` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `members_only` tinyint(1) NOT NULL DEFAULT '0',
+  `org_status` enum('published','unpublished') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'published',
+  `kc_hidden` tinyint(1) NOT NULL DEFAULT '0',
+  `published_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `created_by` int unsigned DEFAULT NULL,
+  `hidden_by` int unsigned DEFAULT NULL,
+  `hidden_at` datetime DEFAULT NULL,
+  `moderation_status` enum('pending','rejected') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `moderation_note` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `reviewed_by` int unsigned DEFAULT NULL,
+  `reviewed_at` datetime DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_org_posts_org_feed` (`organization_id`,`org_status`,`kc_hidden`,`published_at`,`id`),
+  KEY `idx_org_posts_scope_feed` (`scope`,`org_status`,`kc_hidden`,`published_at`,`id`),
+  KEY `idx_org_posts_moderation` (`organization_id`,`moderation_status`,`created_at`,`id`),
+  KEY `idx_org_posts_moderation_status` (`moderation_status`,`created_at`,`id`),
+  KEY `idx_org_posts_credit` (`credit_organization_id`),
+  CONSTRAINT `fk_org_posts_org` FOREIGN KEY (`organization_id`) REFERENCES `organizations` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_org_posts_credit` FOREIGN KEY (`credit_organization_id`) REFERENCES `organizations` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_org_posts_author` FOREIGN KEY (`created_by`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_org_posts_hider` FOREIGN KEY (`hidden_by`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_org_posts_reviewer` FOREIGN KEY (`reviewed_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `org_post_amens`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `org_post_amens` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `post_id` int unsigned NOT NULL,
+  `user_id` int unsigned NOT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_org_post_amens_post_user` (`post_id`,`user_id`),
+  CONSTRAINT `fk_org_post_amens_post` FOREIGN KEY (`post_id`) REFERENCES `org_posts` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_org_post_amens_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `org_post_comments`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `org_post_comments` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `post_id` int unsigned NOT NULL,
+  `organization_id` int unsigned DEFAULT NULL,
+  `user_id` int unsigned NOT NULL,
+  `author_name` varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `body` varchar(2000) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `status` enum('pending','published','rejected') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'published',
+  `review_note` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `reviewed_by` int unsigned DEFAULT NULL,
+  `reviewed_at` datetime DEFAULT NULL,
+  `kc_hidden` tinyint(1) NOT NULL DEFAULT '0',
+  `hidden_by` int unsigned DEFAULT NULL,
+  `hidden_at` datetime DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_org_post_comments_post_status_created` (`post_id`,`status`,`created_at`,`id`),
+  KEY `idx_org_post_comments_org_status_created` (`organization_id`,`status`,`created_at`,`id`),
+  KEY `idx_org_post_comments_status_created` (`status`,`created_at`,`id`),
+  CONSTRAINT `fk_org_post_comments_post` FOREIGN KEY (`post_id`) REFERENCES `org_posts` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_org_post_comments_org` FOREIGN KEY (`organization_id`) REFERENCES `organizations` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_org_post_comments_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_org_post_comments_reviewer` FOREIGN KEY (`reviewed_by`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_org_post_comments_hider` FOREIGN KEY (`hidden_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `prayer_requests`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `prayer_requests` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `organization_id` int unsigned NOT NULL,
+  `user_id` int unsigned NOT NULL,
+  `author_name` varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `body` varchar(4000) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `visibility` enum('org_only','org_feed') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'org_only',
+  `status` enum('pending','published','rejected') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'published',
+  `review_note` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `reviewed_by` int unsigned DEFAULT NULL,
+  `reviewed_at` datetime DEFAULT NULL,
+  `kc_hidden` tinyint(1) NOT NULL DEFAULT '0',
+  `hidden_by` int unsigned DEFAULT NULL,
+  `hidden_at` datetime DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_prayer_requests_org_status_created` (`organization_id`,`status`,`created_at`,`id`),
+  KEY `idx_prayer_requests_feed` (`organization_id`,`visibility`,`status`,`kc_hidden`,`created_at`,`id`),
+  KEY `idx_prayer_requests_user_created` (`user_id`,`created_at`,`id`),
+  KEY `idx_prayer_requests_status_created` (`status`,`created_at`,`id`),
+  CONSTRAINT `fk_prayer_requests_org` FOREIGN KEY (`organization_id`) REFERENCES `organizations` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_prayer_requests_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_prayer_requests_reviewer` FOREIGN KEY (`reviewed_by`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_prayer_requests_hider` FOREIGN KEY (`hidden_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `org_moderation_settings`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `org_moderation_settings` (
+  `organization_id` int unsigned NOT NULL,
+  `comment_mode` enum('auto','approval') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'auto',
+  `prayer_mode` enum('auto','approval') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'approval',
+  `viewer_post_mode` enum('auto','approval') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'auto',
+  `updated_by` int unsigned DEFAULT NULL,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`organization_id`),
+  CONSTRAINT `fk_org_moderation_settings_org` FOREIGN KEY (`organization_id`) REFERENCES `organizations` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_org_moderation_settings_user` FOREIGN KEY (`updated_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `kc_feed_settings`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `kc_feed_settings` (
+  `id` tinyint unsigned NOT NULL,
+  `comment_mode` enum('auto','approval') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'auto',
+  `updated_by` int unsigned DEFAULT NULL,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  CONSTRAINT `fk_kc_feed_settings_user` FOREIGN KEY (`updated_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `org_post_progress`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `org_post_progress` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `post_id` int unsigned NOT NULL,
+  `user_id` int unsigned NOT NULL,
+  `status` enum('started','completed') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `started_at` datetime NOT NULL,
+  `completed_at` datetime DEFAULT NULL,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_org_post_progress_user_post` (`user_id`,`post_id`),
+  KEY `idx_org_post_progress_post_status` (`post_id`,`status`),
+  CONSTRAINT `fk_org_post_progress_post` FOREIGN KEY (`post_id`) REFERENCES `org_posts` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_org_post_progress_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `org_learning_badges`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `org_learning_badges` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `user_id` int unsigned NOT NULL,
+  `badge_key` varchar(80) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `organization_id` int unsigned DEFAULT NULL,
+  `label` varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `earned_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_org_learning_badges_user_badge` (`user_id`,`badge_key`),
+  KEY `idx_org_learning_badges_user` (`user_id`,`earned_at`),
+  CONSTRAINT `fk_org_learning_badges_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_org_learning_badges_org` FOREIGN KEY (`organization_id`) REFERENCES `organizations` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `org_post_rsvps`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `org_post_rsvps` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `post_id` int unsigned NOT NULL,
+  `user_id` int unsigned NOT NULL,
+  `response` enum('yes','maybe','no') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_org_post_rsvps_post_user` (`post_id`,`user_id`),
+  KEY `idx_org_post_rsvps_post_response` (`post_id`,`response`),
+  CONSTRAINT `fk_org_post_rsvps_post` FOREIGN KEY (`post_id`) REFERENCES `org_posts` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_org_post_rsvps_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `lms_org_course_access`;
+DROP TABLE IF EXISTS `org_library_submissions`;
+DROP TABLE IF EXISTS `dashboard_notifications`;
+DROP TABLE IF EXISTS `content_reports`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `content_reports` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `item_type` enum('post','comment','prayer_request') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `item_id` int unsigned NOT NULL,
+  `organization_id` int unsigned DEFAULT NULL,
+  `reporter_user_id` int unsigned NOT NULL,
+  `reason` enum('spam','inappropriate','other') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `note` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `status` enum('open','dismissed','actioned') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'open',
+  `open_slot` tinyint(1) DEFAULT 1,
+  `reviewed_by` int unsigned DEFAULT NULL,
+  `reviewed_at` datetime DEFAULT NULL,
+  `action_taken` varchar(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_content_reports_open` (`reporter_user_id`,`item_type`,`item_id`,`open_slot`),
+  KEY `idx_content_reports_item` (`item_type`,`item_id`,`status`),
+  KEY `idx_content_reports_org_status` (`organization_id`,`status`,`created_at`),
+  KEY `idx_content_reports_status_created` (`status`,`created_at`,`id`),
+  CONSTRAINT `fk_content_reports_org` FOREIGN KEY (`organization_id`) REFERENCES `organizations` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_content_reports_reporter` FOREIGN KEY (`reporter_user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_content_reports_reviewer` FOREIGN KEY (`reviewed_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `dashboard_notifications`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `dashboard_notifications` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `user_id` int unsigned NOT NULL,
+  `kind` varchar(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `title` varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `body` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `link_path` varchar(300) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `entity_type` varchar(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `entity_id` int unsigned DEFAULT NULL,
+  `dedupe_key` varchar(120) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `read_at` datetime DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_dashboard_notifications_user_read` (`user_id`,`read_at`,`id`),
+  KEY `idx_dashboard_notifications_dedupe` (`user_id`,`dedupe_key`,`read_at`),
+  CONSTRAINT `fk_dashboard_notifications_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `org_library_submissions`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `org_library_submissions` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `organization_id` int unsigned NOT NULL,
+  `source_post_id` int unsigned NOT NULL,
+  `submitted_by` int unsigned NOT NULL,
+  `post_type` enum('prayer','class','announcement','event') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `title` varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `body` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `link_url` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `image_url` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `event_starts_at` datetime DEFAULT NULL,
+  `event_ends_at` datetime DEFAULT NULL,
+  `event_location` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `status` enum('pending','approved','rejected') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'pending',
+  `review_note` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `reviewed_by` int unsigned DEFAULT NULL,
+  `reviewed_at` datetime DEFAULT NULL,
+  `kc_post_id` int unsigned DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_org_library_status_created` (`status`,`created_at`),
+  KEY `idx_org_library_org_created` (`organization_id`,`created_at`),
+  CONSTRAINT `fk_org_library_org` FOREIGN KEY (`organization_id`) REFERENCES `organizations` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_org_library_post` FOREIGN KEY (`source_post_id`) REFERENCES `org_posts` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_org_library_submitter` FOREIGN KEY (`submitted_by`) REFERENCES `users` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_org_library_reviewer` FOREIGN KEY (`reviewed_by`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_org_library_kc_post` FOREIGN KEY (`kc_post_id`) REFERENCES `org_posts` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `lms_org_course_access`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `lms_org_course_access` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `organization_id` int unsigned NOT NULL,
+  `course_id` char(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `created_by` int unsigned DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_lms_org_course` (`organization_id`,`course_id`),
+  KEY `idx_lms_org_course_course` (`course_id`),
+  CONSTRAINT `fk_lms_org_course_org` FOREIGN KEY (`organization_id`) REFERENCES `organizations` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_lms_org_course_user` FOREIGN KEY (`created_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `membership_years`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `membership_years` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `contact_id` int unsigned NOT NULL,
+  `subscription_id` int unsigned NOT NULL,
+  `sponsor_org_id` int unsigned DEFAULT NULL,
+  `year_number` int unsigned NOT NULL,
+  `year_start` date NOT NULL,
+  `year_end` date NOT NULL,
+  `kind` enum('new','renewal') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `earned_at` datetime DEFAULT NULL,
+  `first_payment_id` int unsigned NOT NULL,
+  `excluded_reason` varchar(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_membership_years_contact_start` (`contact_id`,`year_start`),
+  UNIQUE KEY `uq_membership_years_contact_number` (`contact_id`,`year_number`),
+  KEY `idx_membership_years_sponsor_start` (`sponsor_org_id`,`year_start`),
+  KEY `idx_membership_years_kind_start` (`kind`,`year_start`),
+  KEY `idx_membership_years_first_payment` (`first_payment_id`),
+  CONSTRAINT `fk_membership_years_contact` FOREIGN KEY (`contact_id`) REFERENCES `contacts` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_membership_years_sub` FOREIGN KEY (`subscription_id`) REFERENCES `subscriptions` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_membership_years_sponsor` FOREIGN KEY (`sponsor_org_id`) REFERENCES `organizations` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_membership_years_payment` FOREIGN KEY (`first_payment_id`) REFERENCES `payments` (`id`) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `membership_events`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `membership_events` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `event_type` enum('payment','refund','chargeback','adjustment') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `payment_id` int unsigned NOT NULL,
+  `subscription_id` int unsigned DEFAULT NULL,
+  `membership_year_id` int unsigned DEFAULT NULL,
+  `contact_id` int unsigned DEFAULT NULL,
+  `tier_id` int unsigned DEFAULT NULL,
+  `sponsor_org_id` int unsigned DEFAULT NULL,
+  `gross_cents` int NOT NULL DEFAULT '0',
+  `occurred_at` datetime NOT NULL,
+  `backfilled` tinyint(1) NOT NULL DEFAULT '0',
+  `skip_reason` varchar(80) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_membership_events_payment_type` (`payment_id`,`event_type`),
+  KEY `idx_membership_events_year` (`membership_year_id`),
+  KEY `idx_membership_events_sponsor` (`sponsor_org_id`,`occurred_at`),
+  CONSTRAINT `fk_membership_events_payment` FOREIGN KEY (`payment_id`) REFERENCES `payments` (`id`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_membership_events_sub` FOREIGN KEY (`subscription_id`) REFERENCES `subscriptions` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_membership_events_year` FOREIGN KEY (`membership_year_id`) REFERENCES `membership_years` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_membership_events_contact` FOREIGN KEY (`contact_id`) REFERENCES `contacts` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_membership_events_sponsor` FOREIGN KEY (`sponsor_org_id`) REFERENCES `organizations` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `commission_closes`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `commission_closes` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `period` char(7) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `status` enum('draft','approved','exported') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'draft',
+  `totals_json` json DEFAULT NULL,
+  `created_by` int unsigned DEFAULT NULL,
+  `approved_by` int unsigned DEFAULT NULL,
+  `approved_at` datetime DEFAULT NULL,
+  `exported_at` datetime DEFAULT NULL,
+  `single_admin_warning` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_commission_closes_period` (`period`),
+  KEY `idx_commission_closes_status` (`status`,`period`),
+  CONSTRAINT `fk_commission_closes_creator` FOREIGN KEY (`created_by`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_commission_closes_approver` FOREIGN KEY (`approved_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `commission_entries`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `commission_entries` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `membership_year_id` int unsigned NOT NULL,
+  `sponsor_org_id` int unsigned NOT NULL,
+  `kind` enum('earned','clawback','adjustment') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `amount_cents` int NOT NULL,
+  `period` char(7) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `close_id` int unsigned DEFAULT NULL,
+  `payment_id` int unsigned DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `earned_year_key` int unsigned GENERATED ALWAYS AS (CASE WHEN `kind` = 'earned' THEN `membership_year_id` ELSE NULL END) STORED,
+  `clawback_year_key` int unsigned GENERATED ALWAYS AS (CASE WHEN `kind` = 'clawback' THEN `membership_year_id` ELSE NULL END) STORED,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_commission_entries_earned` (`earned_year_key`),
+  UNIQUE KEY `uq_commission_entries_clawback` (`clawback_year_key`),
+  KEY `idx_commission_entries_period_sponsor` (`period`,`sponsor_org_id`),
+  KEY `idx_commission_entries_sponsor_period` (`sponsor_org_id`,`period`),
+  KEY `idx_commission_entries_close` (`close_id`),
+  CONSTRAINT `fk_commission_entries_year` FOREIGN KEY (`membership_year_id`) REFERENCES `membership_years` (`id`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_commission_entries_sponsor` FOREIGN KEY (`sponsor_org_id`) REFERENCES `organizations` (`id`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_commission_entries_close` FOREIGN KEY (`close_id`) REFERENCES `commission_closes` (`id`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_commission_entries_payment` FOREIGN KEY (`payment_id`) REFERENCES `payments` (`id`) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `commission_close_lines`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `commission_close_lines` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `close_id` int unsigned NOT NULL,
+  `sponsor_org_id` int unsigned NOT NULL,
+  `earned_cents` int NOT NULL DEFAULT '0',
+  `clawback_cents` int NOT NULL DEFAULT '0',
+  `prior_unclosed_cents` int NOT NULL DEFAULT '0',
+  `carried_forward_cents` int NOT NULL DEFAULT '0',
+  `net_cents` int NOT NULL DEFAULT '0',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_commission_close_lines` (`close_id`,`sponsor_org_id`),
+  KEY `idx_commission_close_lines_sponsor` (`sponsor_org_id`,`close_id`),
+  CONSTRAINT `fk_commission_close_lines_close` FOREIGN KEY (`close_id`) REFERENCES `commission_closes` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_commission_close_lines_sponsor` FOREIGN KEY (`sponsor_org_id`) REFERENCES `organizations` (`id`) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `commission_payments`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `commission_payments` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `close_id` int unsigned NOT NULL,
+  `sponsor_org_id` int unsigned NOT NULL,
+  `amount_cents` int NOT NULL,
+  `paid_on` date NOT NULL,
+  `method` enum('check','ACH','other') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `reference` varchar(120) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `marked_by` int unsigned DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_commission_payments_close_sponsor` (`close_id`,`sponsor_org_id`),
+  KEY `idx_commission_payments_sponsor_paid` (`sponsor_org_id`,`paid_on`),
+  CONSTRAINT `fk_commission_payments_close` FOREIGN KEY (`close_id`) REFERENCES `commission_closes` (`id`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_commission_payments_sponsor` FOREIGN KEY (`sponsor_org_id`) REFERENCES `organizations` (`id`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_commission_payments_user` FOREIGN KEY (`marked_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `commission_active_counts`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `commission_active_counts` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `close_id` int unsigned NOT NULL,
+  `period` char(7) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `scope` enum('sponsor','kingdom_direct','total','tier') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `sponsor_org_id` int unsigned DEFAULT NULL,
+  `sponsor_name` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `tier_id` int unsigned DEFAULT NULL,
+  `tier_name` varchar(150) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `active_count` int unsigned NOT NULL DEFAULT '0',
+  PRIMARY KEY (`id`),
+  KEY `idx_commission_active_close` (`close_id`,`scope`),
+  KEY `idx_commission_active_period_sponsor` (`period`,`sponsor_org_id`),
+  CONSTRAINT `fk_commission_active_close` FOREIGN KEY (`close_id`) REFERENCES `commission_closes` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `commission_payout_dry_runs`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `commission_payout_dry_runs` (
+  `id` int unsigned NOT NULL AUTO_INCREMENT,
+  `close_id` int unsigned NOT NULL,
+  `actor_id` int unsigned DEFAULT NULL,
+  `payload_json` json NOT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_commission_payout_dry_close` (`close_id`,`created_at`),
+  CONSTRAINT `fk_commission_payout_dry_close` FOREIGN KEY (`close_id`) REFERENCES `commission_closes` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_commission_payout_dry_actor` FOREIGN KEY (`actor_id`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+DROP TRIGGER IF EXISTS `trg_membership_events_no_update`;
+CREATE TRIGGER `trg_membership_events_no_update`
+BEFORE UPDATE ON `membership_events`
+FOR EACH ROW
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'membership_events are append-only';
+
+DROP TRIGGER IF EXISTS `trg_membership_events_no_delete`;
+CREATE TRIGGER `trg_membership_events_no_delete`
+BEFORE DELETE ON `membership_events`
+FOR EACH ROW
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'membership_events are append-only';
+
+DROP TRIGGER IF EXISTS `trg_commission_entries_no_delete`;
+CREATE TRIGGER `trg_commission_entries_no_delete`
+BEFORE DELETE ON `commission_entries`
+FOR EACH ROW
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'commission_entries are append-only';
+
+DROP TRIGGER IF EXISTS `trg_commission_entries_no_update`;
+DELIMITER $$
+CREATE TRIGGER `trg_commission_entries_no_update`
+BEFORE UPDATE ON `commission_entries`
+FOR EACH ROW
+BEGIN
+  IF NOT (
+    OLD.membership_year_id <=> NEW.membership_year_id
+    AND OLD.sponsor_org_id <=> NEW.sponsor_org_id
+    AND OLD.kind <=> NEW.kind
+    AND OLD.amount_cents <=> NEW.amount_cents
+    AND OLD.period <=> NEW.period
+    AND OLD.payment_id <=> NEW.payment_id
+    AND OLD.created_at <=> NEW.created_at
+    AND (OLD.close_id IS NULL OR OLD.close_id <=> NEW.close_id)
+  ) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'commission_entries are append-only; only close_id may be set once';
+  END IF;
+END$$
+DELIMITER ;
+
+INSERT INTO `schema_migrations` (`name`) VALUES ('001_home_org_foundation'), ('002_sponsor_directory'), ('003_org_portal_sponsors'), ('004_org_feed_follows'), ('005_org_feed_interactions'), ('006_org_feed_learning'), ('007_org_feed_moderation'), ('008_commissions');
+
 /*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;
 
 /*!40101 SET SQL_MODE=@OLD_SQL_MODE */;

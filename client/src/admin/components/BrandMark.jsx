@@ -22,7 +22,7 @@ function resolveLogoUrl(url) {
   return `${API_ORIGIN}${url}`;
 }
 
-export default function BrandMark({ size = 'md', linkHome = false }) {
+export default function BrandMark({ size = 'md', linkHome = false, homeTo = '/' }) {
   // Height-based sizing — the logo has its own intrinsic aspect ratio so we
   // only constrain height and let width follow.
   const heights = {
@@ -55,7 +55,7 @@ export default function BrandMark({ size = 'md', linkHome = false }) {
   );
 
   return linkHome ? (
-    <a href="/" className="text-decoration-none d-inline-flex">{inner}</a>
+    <a href={homeTo} className="text-decoration-none d-inline-flex" title={homeTo !== "/" ? "Dashboard home" : undefined}>{inner}</a>
   ) : (
     inner
   );

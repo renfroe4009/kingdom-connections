@@ -28,6 +28,55 @@ export function formatDateOnly(dateStr) {
   return new Date(y, m - 1, d).toLocaleDateString();
 }
 
+const CENTRAL_TIME_ZONE = 'America/Chicago';
+
+// Feed and prayer times are stored in UTC and shown in Central Time.
+export function formatCentralTime(dateStr) {
+  const dated = parseServerDate(dateStr);
+  if (!dated || Number.isNaN(dated.getTime())) return '';
+  const time = new Intl.DateTimeFormat('en-US', {
+    timeZone: CENTRAL_TIME_ZONE,
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  }).format(dated);
+  const dayKey = new Intl.DateTimeFormat('en-CA', {
+    timeZone: CENTRAL_TIME_ZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
+  if (dayKey.format(dated) === dayKey.format(new Date())) return `Today, ${time} CT`;
+  const date = new Intl.DateTimeFormat('en-US', {
+    timeZone: CENTRAL_TIME_ZONE,
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  }).format(dated);
+  return `${date}, ${time} CT`;
+}
+
+// datetime-local value in America/Chicago, for an event time the server stores in UTC.
+export function formatCentralInput(dateStr) {
+  const dated = parseServerDate(dateStr);
+  if (!dated || Number.isNaN(dated.getTime())) return '';
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: CENTRAL_TIME_ZONE,
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).formatToParts(dated);
+  const map = {};
+  for (const part of parts) {
+    if (part.type !== 'literal') map[part.type] = part.value;
+  }
+  const hour = map.hour === '24' ? '00' : map.hour;
+  return `${map.year}-${map.month}-${map.day}T${hour}:${map.minute}`;
+}
+
 export function relativeTime(dateStr) {
   const d = parseServerDate(dateStr);
   if (!d) return '';

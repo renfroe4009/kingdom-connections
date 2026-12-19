@@ -18,18 +18,27 @@ const LIFECYCLE_STAGES = ['lead', 'mql', 'sql', 'customer', 'evangelist', 'other
  *   onClear        () => void — clear selection after apply or cancel
  *   onApplied      () => void — refetch the list after a successful bulk edit
  *   showStage      whether to offer "Set lifecycle stage" (contacts only)
+ *   showHomeOrg    offer "Set Home Org" (posts to the dedicated partners.write endpoint)
+ *   onlyHomeOrg    hide the tag / owner / stage actions (members list)
  */
-export default function BulkActionBar({ entityType, selectedIds, onClear, onApplied, showStage = false }) {
+export default function BulkActionBar({ entityType, selectedIds, onClear, onApplied, showStage = false, showHomeOrg = false, onlyHomeOrg = false }) {
   const [allTags, setAllTags] = useState([]);
   const [owners, setOwners] = useState([]);
-  const [mode, setMode] = useState(null); // 'add_tag' | 'remove_tag' | 'owner' | 'stage'
+  const [partners, setPartners] = useState([]);
+  const [mode, setMode] = useState(null); // 'add_tag' | 'remove_tag' | 'owner' | 'stage' | 'home_org'
   const [value, setValue] = useState('');
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
+    if (onlyHomeOrg) return;
     api.get('/tags').then((r) => setAllTags(r.data || [])).catch(() => {});
     api.get('/users/assignable').then((r) => setOwners(Array.isArray(r.data) ? r.data : [])).catch(() => {});
-  }, []);
+  }, [onlyHomeOrg]);
+
+  useEffect(() => {
+    if (!showHomeOrg) return;
+    api.get('/partners/options').then((r) => setPartners(r.data?.rows || [])).catch(() => {});
+  }, [showHomeOrg]);
 
   if (selectedIds.size === 0) return null;
 
@@ -40,14 +49,29 @@ export default function BulkActionBar({ entityType, selectedIds, onClear, onAppl
 
   async function apply() {
     if (!value) return;
-    const payload = { ids: [...selectedIds] };
-    if (mode === 'add_tag') payload.add_tag_ids = [Number(value)];
-    else if (mode === 'remove_tag') payload.remove_tag_ids = [Number(value)];
-    else if (mode === 'owner') payload.set = { owner_id: Number(value) };
-    else if (mode === 'stage') payload.set = { lifecycle_stage: value };
-
     setBusy(true);
     try {
+      if (mode === 'home_org') {
+        const { data } = await api.post('/contacts/home-org/bulk', {
+          ids: [...selectedIds],
+          home_org_id: value === 'direct' ? null : Number(value),
+          reason: 'Bulk Home Org assignment',
+        });
+        const failed = data.errors?.length || 0;
+        toast(
+          `Updated ${data.updated}, skipped ${data.skipped}${failed ? `, ${failed} failed` : ''}.`,
+          failed ? 'error' : 'success'
+        );
+        close();
+        onClear();
+        onApplied?.();
+        return;
+      }
+      const payload = { ids: [...selectedIds] };
+      if (mode === 'add_tag') payload.add_tag_ids = [Number(value)];
+      else if (mode === 'remove_tag') payload.remove_tag_ids = [Number(value)];
+      else if (mode === 'owner') payload.set = { owner_id: Number(value) };
+      else if (mode === 'stage') payload.set = { lifecycle_stage: value };
       const { data } = await api.patch(`${base}/bulk`, payload);
       toast(
         data.skipped
@@ -70,15 +94,23 @@ export default function BulkActionBar({ entityType, selectedIds, onClear, onAppl
     remove_tag: { title: 'Remove tag', options: allTags.map((t) => ({ value: t.id, label: t.name })) },
     owner:      { title: 'Reassign owner', options: owners.map((u) => ({ value: u.id, label: `${u.first_name || ''} ${u.last_name || ''}`.trim() })) },
     stage:      { title: 'Set lifecycle stage', options: LIFECYCLE_STAGES.map((s) => ({ value: s, label: s })) },
+    home_org:   {
+      title: 'Set Home Org',
+      options: [
+        { value: 'direct', label: 'Kingdom Direct' },
+        ...partners.map((p) => ({ value: p.id, label: p.name })),
+      ],
+    },
   };
 
   return (
     <div className="d-flex align-items-center gap-2 p-2 mb-3 rounded" style={{ background: '#FAF5F0' }}>
       <span className="fw-semibold small">{selectedIds.size} selected on this page</span>
-      <button className="btn btn-sm btn-light" onClick={() => openMode('add_tag')}>Add tag</button>
-      <button className="btn btn-sm btn-light" onClick={() => openMode('remove_tag')}>Remove tag</button>
-      <button className="btn btn-sm btn-light" onClick={() => openMode('owner')}>Reassign owner</button>
-      {showStage && <button className="btn btn-sm btn-light" onClick={() => openMode('stage')}>Set stage</button>}
+      {!onlyHomeOrg && <button className="btn btn-sm btn-light" onClick={() => openMode('add_tag')}>Add tag</button>}
+      {!onlyHomeOrg && <button className="btn btn-sm btn-light" onClick={() => openMode('remove_tag')}>Remove tag</button>}
+      {!onlyHomeOrg && <button className="btn btn-sm btn-light" onClick={() => openMode('owner')}>Reassign owner</button>}
+      {!onlyHomeOrg && showStage && <button className="btn btn-sm btn-light" onClick={() => openMode('stage')}>Set stage</button>}
+      {showHomeOrg && <button className="btn btn-sm btn-light" onClick={() => openMode('home_org')}>Set Home Org</button>}
       <button className="btn btn-sm btn-link text-muted ms-auto" onClick={onClear}>Clear selection</button>
 
       <Modal show={!!mode} onClose={close} title={mode ? modeConfig[mode].title : ''}

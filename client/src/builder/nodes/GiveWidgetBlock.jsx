@@ -7,8 +7,10 @@
 //   - 'membership': amounts are LIVE tiers from /api/membership/public/tiers
 //     (skip/limit-sliced exactly like MembershipBlock — same convention,
 //     same reason: membership_tiers has no category column, so sort_order
-//     ranges stand in for "Supporting" vs "Founding" vs "Partner"). A tier's
-//     price is fixed, so the custom-amount field and fee-cover option are
+//     ranges stand in for "Supporting" vs "Founding" vs "Partner"). Pinned
+//     tiers are left out of those slices and listed after the first
+//     membership tab's own tiers, so a pinned card can still be chosen.
+//     A tier's price is fixed, so the custom-amount field and fee-cover option are
 //     hidden for these tabs, but the one-time/monthly toggle stays: one-time
 //     buys a year of membership, monthly bills the tier price every month
 //     until cancelled (server/src/services/membershipTerms.js). The payment
@@ -26,7 +28,7 @@
 // widget's own pre-selection happen together, with no shared React state
 // needed between the two independent builder nodes.
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useEditor, useNode } from '@craftjs/core';
 import api from '../../api/client.js';
 import DonationCheckout from '../../frontend/components/DonationCheckout.jsx';
@@ -34,8 +36,76 @@ import DonationRecurringCheckout from '../../frontend/components/DonationRecurri
 import MembershipCheckout from '../../frontend/components/MembershipCheckout.jsx';
 import { FieldGroup, NumberField, RepeaterField, SelectField, TextField, TextareaField, ToggleField } from '../fields/index.jsx';
 import { IDENTITY_DEFAULTS, cx, useDomIdentity, useNodeRef } from './nodeUtils.js';
+import { membershipTabIndexForSlug, parseTierBenefits, tiersForMembershipTab } from '../../utils/tierBenefits.js';
 
 const money = (n) => `$${Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: Number.isInteger(Number(n)) ? 0 : 2, maximumFractionDigits: 2 })}`;
+
+function SponsorPicker({
+  domId, options, slug, selectedLabel, query, open, defaultName, onQuery, onOpen, onClose, onPick, onClear,
+}) {
+  const q = query.trim().toLowerCase();
+  const filtered = options.filter((row) => {
+    if (!q) return true;
+    return row.name.toLowerCase().includes(q)
+      || (row.city || '').toLowerCase().includes(q)
+      || row.slug.toLowerCase().includes(q);
+  }).slice(0, 20);
+  const hint = slug
+    ? 'This organization will be your Home Org.'
+    : (defaultName
+      ? `Leave this blank and your Home Org will be ${defaultName}.`
+      : 'Leave this blank to join without a sponsor organization.');
+  return (
+    <div className="form-field bx-sponsor">
+      <label htmlFor={`${domId}-sponsor`}>Sponsor organization (optional)</label>
+      <div className="bx-sponsor__control">
+        <div className="bx-sponsor__row">
+          <input
+            id={`${domId}-sponsor`}
+            role="combobox"
+            aria-expanded={open}
+            aria-autocomplete="list"
+            aria-controls={`${domId}-sponsor-list`}
+            autoComplete="off"
+            placeholder="Type to search"
+            value={open ? query : selectedLabel}
+            onFocus={() => onOpen()}
+            onChange={(e) => onQuery(e.target.value)}
+            onBlur={() => { window.setTimeout(onClose, 150); }}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') { onClose(); return; }
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                if (filtered[0]) onPick(filtered[0].slug);
+              }
+            }}
+          />
+          {slug && (
+            <button type="button" className="bx-sponsor__clear" onClick={onClear}>Clear</button>
+          )}
+        </div>
+        {open && (
+          <ul id={`${domId}-sponsor-list`} className="bx-sponsor__list" role="listbox">
+          {filtered.map((row) => (
+            <li key={row.slug} role="option">
+              <button
+                type="button"
+                className="bx-sponsor__option"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => onPick(row.slug)}
+              >
+                {row.name}{row.city ? ` — ${row.city}` : ''}
+              </button>
+            </li>
+          ))}
+          {filtered.length === 0 && <li className="bx-sponsor__empty">No matching sponsors</li>}
+          </ul>
+        )}
+      </div>
+      <p className="form-note bx-sponsor__hint">{hint}</p>
+    </div>
+  );
+}
 
 /** "50,100*,250" -> [{value:50},{value:100,popular:true},{value:250}] */
 function parseAmounts(spec) {
@@ -75,6 +145,7 @@ export default function GiveWidgetBlock({
 
   const [tiers, setTiers] = useState([]);
   const [tiersLoaded, setTiersLoaded] = useState(false);
+  const pendingTierSlug = useRef('');
 
   useEffect(() => {
     if (!tabList.some((t) => t.kind === 'membership')) { setTiersLoaded(true); return; }
@@ -91,16 +162,34 @@ export default function GiveWidgetBlock({
   // donation tab's are its own configured amount spec. Either way each
   // preset carries `tierSlug` when (and only when) it's a real tier, since
   // that's what decides the checkout routing below.
+  const firstMembershipIndex = tabList.findIndex((tab) => tab.kind === 'membership');
   const presets = isMembership
-    ? tiers.slice(Math.max(0, Number(activeTab.skip) || 0), (Number(activeTab.limit) || 0) > 0 ? Math.max(0, Number(activeTab.skip) || 0) + Number(activeTab.limit) : undefined)
-      .map((t) => ({ value: Number(t.price), tierSlug: t.slug, popular: Boolean((t.benefits_json || {}).badge) }))
+    ? tiersForMembershipTab(tiers, activeTab, { listPinned: tabIndex === firstMembershipIndex })
+      .map((t) => ({ value: Number(t.price), tierSlug: t.slug, popular: Boolean(parseTierBenefits(t.benefits_json).badge) }))
     : (activeTab ? parseAmounts(activeTab.amounts) : []);
-  const impact = activeTab?.impact || impactText || '';
+  const tabImpact = activeTab?.impact || impactText || '';
 
   const [frequency, setFrequency] = useState('once');
   const [amount, setAmount] = useState(() => Number(presets[0]?.value) || 0);
   const [tierSlug, setTierSlug] = useState(() => presets[0]?.tierSlug || null);
   const [custom, setCustom] = useState('');
+  // A tier can opt out of monthly billing (benefits_json.one_time_only) and
+  // carry its own impact line (benefits_json.impact). Other tiers unchanged.
+  const selectedTierBenefits = isMembership && tierSlug
+    ? parseTierBenefits((tiers || []).find((t) => t.slug === tierSlug)?.benefits_json)
+    : {};
+  const oneTimeOnly = selectedTierBenefits.one_time_only === true;
+  const impact = (typeof selectedTierBenefits.impact === 'string' && selectedTierBenefits.impact.trim()) || tabImpact;
+  useEffect(() => {
+    if (oneTimeOnly && frequency !== 'once') setFrequency('once');
+  }, [oneTimeOnly, frequency]);
+  // Optional per-tier label for the one-time choice (e.g. "Annual") and a
+  // preselected frequency when that tier is chosen (default_frequency).
+  const onceLabel = (typeof selectedTierBenefits.once_label === 'string' && selectedTierBenefits.once_label.trim()) || 'One-time';
+  const defaultFrequency = selectedTierBenefits.default_frequency;
+  useEffect(() => {
+    if (defaultFrequency === 'once' || defaultFrequency === 'monthly') setFrequency(defaultFrequency);
+  }, [tierSlug, defaultFrequency]);
   const [step, setStep] = useState(1);
   const [donor, setDonor] = useState({ first_name: '', last_name: '', email: '' });
   const [coverFees, setCoverFees] = useState(false);
@@ -111,17 +200,87 @@ export default function GiveWidgetBlock({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [done, setDone] = useState(false);
+  const [partnerAttr, setPartnerAttr] = useState(null);
+  const [sponsorPicker, setSponsorPicker] = useState({ enabled: false, defaultName: null, rows: [] });
+  const [sponsorSlug, setSponsorSlug] = useState('');
+  const [sponsorTouched, setSponsorTouched] = useState(false);
+  const [sponsorQuery, setSponsorQuery] = useState('');
+  const [sponsorOpen, setSponsorOpen] = useState(false);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const partner = params.get('partner') || '';
+    const code = params.get('code') || '';
+    if (!partner && !code) return;
+    let cancelled = false;
+    api.get('/partners/public/resolve', { params: { partner, code } })
+      .then(({ data }) => {
+        if (cancelled || !data?.enabled || !data?.found) return;
+        const fields = {
+          name: data.name,
+          slug: data.slug || '',
+          default_tier_slug: data.default_tier_slug || null,
+        };
+        if (partner) fields.partner = partner;
+        if (code) fields.code = code;
+        setPartnerAttr(fields);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    api.get('/partners/public/options')
+      .then(({ data }) => {
+        if (cancelled || !data?.enabled) return;
+        setSponsorPicker({
+          enabled: true,
+          defaultName: data.default_name || null,
+          rows: Array.isArray(data.rows) ? data.rows : [],
+        });
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    if (!sponsorPicker.enabled || sponsorTouched || sponsorSlug) return;
+    if (partnerAttr?.slug) {
+      setSponsorSlug(partnerAttr.slug);
+      return;
+    }
+    if (partnerAttr?.name) {
+      const match = sponsorPicker.rows.find((row) => row.name === partnerAttr.name);
+      if (match) setSponsorSlug(match.slug);
+    }
+  }, [sponsorPicker, sponsorTouched, sponsorSlug, partnerAttr]);
 
   // Switching tab re-picks that tab's first preset, so the selection can
   // never point at a price/tier the new tab doesn't offer.
   useEffect(() => {
     if (presets.length) {
-      setAmount(Number(presets[0].value));
-      setTierSlug(presets[0].tierSlug || null);
+      const pending = pendingTierSlug.current;
+      const fromCard = pending ? presets.find((preset) => preset.tierSlug === pending) : null;
+      if (pending) pendingTierSlug.current = '';
+      const preferred = fromCard || (partnerAttr?.default_tier_slug
+        ? presets.find((preset) => preset.tierSlug === partnerAttr.default_tier_slug)
+        : null);
+      const pick = preferred || presets[0];
+      setAmount(Number(pick.value));
+      setTierSlug(pick.tierSlug || null);
       setCustom('');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tabIndex, tiersLoaded]);
+  }, [tabIndex, tiersLoaded, partnerAttr]);
+
+  useEffect(() => {
+    const slug = partnerAttr?.default_tier_slug;
+    if (!slug || !tiersLoaded) return;
+    const tabI = membershipTabIndexForSlug(tiers, tabList, slug);
+    if (tabI >= 0) setTabIndex(tabI);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [partnerAttr, tiersLoaded]);
 
   useEffect(() => {
     if (!coverFeesOption) return;
@@ -139,19 +298,14 @@ export default function GiveWidgetBlock({
     function onSelectTier(e) {
       const slug = e?.detail?.tierSlug;
       if (!slug || !tiersLoaded) return;
-      const idx = tiers.findIndex((t) => t.slug === slug);
-      if (idx === -1) return;
-      const tabI = tabList.findIndex((t) => {
-        if (t.kind !== 'membership') return false;
-        const from = Math.max(0, Number(t.skip) || 0);
-        const count = Number(t.limit) || 0;
-        const to = count > 0 ? from + count : tiers.length;
-        return idx >= from && idx < to;
-      });
+      const tier = tiers.find((t) => t.slug === slug);
+      if (!tier) return;
+      const tabI = membershipTabIndexForSlug(tiers, tabList, slug);
       if (tabI === -1) return;
+      pendingTierSlug.current = tier.slug;
       setTabIndex(tabI);
-      setAmount(Number(tiers[idx].price));
-      setTierSlug(tiers[idx].slug);
+      setAmount(Number(tier.price));
+      setTierSlug(tier.slug);
       setCustom('');
       setStep(1);
       setDone(false);
@@ -164,6 +318,11 @@ export default function GiveWidgetBlock({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tiers, tiersLoaded]);
 
+  const sponsorRow = sponsorPicker.rows.find((row) => row.slug === sponsorSlug);
+  const sponsorLabel = sponsorRow
+    ? (sponsorRow.city ? `${sponsorRow.name} — ${sponsorRow.city}` : sponsorRow.name)
+    : (partnerAttr?.slug && partnerAttr.slug === sponsorSlug ? (partnerAttr.name || '') : '');
+
   const effectiveAmount = (!isMembership && custom) ? Number(custom) : amount;
   const feeAmount = (!isMembership && fee.available && effectiveAmount > 0)
     ? Math.round((effectiveAmount * (fee.percent / 100) + fee.fixed) * 100) / 100
@@ -173,6 +332,7 @@ export default function GiveWidgetBlock({
     event.preventDefault();
     setError('');
     if (!effectiveAmount || effectiveAmount <= 0) return setError('Choose or enter an amount.');
+    setSponsorOpen(false);
     setStep(2);
   }
 
@@ -183,7 +343,14 @@ export default function GiveWidgetBlock({
 
     if (isMembership) {
       if (!tierSlug) return setError('Choose a membership level.');
-      setMembershipSignup({ tierSlug, donor, frequency });
+      setMembershipSignup({
+        tierSlug,
+        donor,
+        frequency: oneTimeOnly ? 'once' : frequency,
+        ...(partnerAttr?.partner ? { partner: partnerAttr.partner } : {}),
+        ...(partnerAttr?.code ? { code: partnerAttr.code } : {}),
+        ...(sponsorPicker.enabled ? { sponsor: sponsorSlug || '' } : {}),
+      });
       return;
     }
     if (frequency === 'monthly') {
@@ -243,6 +410,7 @@ export default function GiveWidgetBlock({
     <div ref={ref} id={domId} className={cx('donate-panel', customClass)}>
       {heading && <h3 className="donate-panel__heading">{heading}</h3>}
       {blurb && <p className="donate-panel__blurb">{blurb}</p>}
+      {!sponsorPicker.enabled && partnerAttr?.name && <p className="form-note">Kingdom Partner: {partnerAttr.name}</p>}
 
       {done ? (
         <div className="form-note">{thankYouText}</div>
@@ -301,12 +469,14 @@ export default function GiveWidgetBlock({
               <div className="freq-toggle">
                 <label>
                   <input type="radio" name={`${domId}-freq`} checked={frequency === 'once'} onChange={() => setFrequency('once')} />
-                  One-time
+                  {onceLabel}
                 </label>
+                {!oneTimeOnly && (
                 <label>
                   <input type="radio" name={`${domId}-freq`} checked={frequency === 'monthly'} onChange={() => setFrequency('monthly')} />
                   Monthly
                 </label>
+                )}
               </div>
 
               {!tiersLoaded && isMembership ? (
@@ -327,6 +497,23 @@ export default function GiveWidgetBlock({
                     onChange={(e) => setCustom(e.target.value)}
                   />
                 </div>
+              )}
+
+              {isMembership && sponsorPicker.enabled && (
+                <SponsorPicker
+                  domId={domId}
+                  options={sponsorPicker.rows}
+                  slug={sponsorSlug}
+                  selectedLabel={sponsorLabel}
+                  query={sponsorQuery}
+                  open={sponsorOpen}
+                  defaultName={sponsorPicker.defaultName}
+                  onQuery={(value) => { setSponsorQuery(value); setSponsorOpen(true); }}
+                  onOpen={() => { setSponsorQuery(''); setSponsorOpen(true); }}
+                  onClose={() => setSponsorOpen(false)}
+                  onPick={(next) => { setSponsorTouched(true); setSponsorSlug(next); setSponsorOpen(false); }}
+                  onClear={() => { setSponsorTouched(true); setSponsorSlug(''); setSponsorOpen(false); }}
+                />
               )}
 
               {impact && <p className="impact-hint"><strong>Your impact: </strong><span>{impact}</span></p>}
@@ -377,10 +564,27 @@ export default function GiveWidgetBlock({
                 <input id={`${domId}-email`} type="email" required value={donor.email} onChange={(e) => setDonor({ ...donor, email: e.target.value })} />
               </div>
 
+              {isMembership && sponsorPicker.enabled && (
+                <SponsorPicker
+                  domId={`${domId}-details`}
+                  options={sponsorPicker.rows}
+                  slug={sponsorSlug}
+                  selectedLabel={sponsorLabel}
+                  query={sponsorQuery}
+                  open={sponsorOpen}
+                  defaultName={sponsorPicker.defaultName}
+                  onQuery={(value) => { setSponsorQuery(value); setSponsorOpen(true); }}
+                  onOpen={() => { setSponsorQuery(''); setSponsorOpen(true); }}
+                  onClose={() => setSponsorOpen(false)}
+                  onPick={(next) => { setSponsorTouched(true); setSponsorSlug(next); setSponsorOpen(false); }}
+                  onClear={() => { setSponsorTouched(true); setSponsorSlug(''); setSponsorOpen(false); }}
+                />
+              )}
+
               {error && <div className="form-error">{error}</div>}
 
               <div className="donate-nav-btns">
-                <button type="button" className="btn btn--outline-dark" onClick={() => { setStep(1); setError(''); }}>← Back</button>
+                <button type="button" className="btn btn--outline-dark" onClick={() => { setStep(1); setError(''); setSponsorOpen(false); }}>← Back</button>
                 <button type="submit" className="btn btn--gold" disabled={busy || editing}>
                   {busy ? 'Starting…' : 'Continue'}
                 </button>
