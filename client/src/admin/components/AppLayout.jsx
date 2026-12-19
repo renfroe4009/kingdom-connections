@@ -85,7 +85,7 @@ function NavGroup({ item, can, isItemEnabled }) {
                 className={({ isActive }) =>
                   'sidebar-link primary-hover-bg' + (isActive ? ' active' : '')
                 }
-              >
+                    >
                 <span className="aside-icon p-2 rounded-1" style={{ background: 'var(--secondary-subtle)', color: 'var(--secondary)' }}>
                   <iconify-icon icon={c.icon} class="fs-6"></iconify-icon>
                 </span>
@@ -203,7 +203,7 @@ function AppLayoutInner() {
 
       <aside className="left-sidebar with-vertical">
         <div className="brand-logo d-flex align-items-center justify-content-center w-100" style={{ padding: 10 }}>
-          <BrandMark size="sm" linkHome />
+          <BrandMark size="sm" linkHome homeTo="/admin/dashboard" />
         </div>
 
         {/* Module / section switcher — mobile only. Desktop keeps its version in the
@@ -229,12 +229,26 @@ function AppLayoutInner() {
                   background: active ? 'var(--bs-dark, #111)' : 'transparent',
                   color: active ? '#fff' : 'inherit',
                 }}
-              >
+                    >
                 <iconify-icon icon={s.icon} class="fs-6"></iconify-icon>
                 {s.label}
               </button>
             );
           })}
+          {/* Opens the public website in a new tab; sits right after Reports. */}
+          <a
+            href="/"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="btn btn-sm d-flex align-items-center gap-2 flex-shrink-0"
+            style={{ borderRadius: 20, padding: '6px 14px', fontWeight: 600, whiteSpace: 'nowrap', border: '1px solid var(--border-warm)', background: 'transparent', color: 'inherit' }}
+            title="Open the public website in a new tab"
+            data-testid="view-website"
+          >
+            <iconify-icon icon="solar:global-line-duotone" class="fs-6"></iconify-icon>
+            View Website
+            <iconify-icon icon="solar:arrow-right-up-line-duotone" class="fs-6"></iconify-icon>
+          </a>
         </div>
 
         <div className="scroll-sidebar">
@@ -320,7 +334,7 @@ function AppLayoutInner() {
                     </button>
                   </li>
                   <li className="nav-item d-1300-none">
-                    <BrandMark size="sm" linkHome />
+                    <BrandMark size="sm" linkHome homeTo="/admin/dashboard" />
                   </li>
                 </ul>
 
@@ -380,6 +394,20 @@ function AppLayoutInner() {
                         </button>
                       );
                     })}
+                    {/* Opens the public website in a new tab; sits right after Reports. */}
+                    <a
+                      href="/"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="btn btn-sm d-flex align-items-center gap-2 flex-shrink-0"
+                      style={{ borderRadius: 20, padding: '6px 16px', fontWeight: 600, whiteSpace: 'nowrap', border: '1px solid var(--border-warm)', background: 'transparent', color: 'inherit' }}
+                      title="Open the public website in a new tab"
+                      data-testid="view-website"
+                    >
+                      <iconify-icon icon="solar:global-line-duotone" class="fs-6"></iconify-icon>
+                      View Website
+                      <iconify-icon icon="solar:arrow-right-up-line-duotone" class="fs-6"></iconify-icon>
+                    </a>
                   </div>
                   {moduleScroll.canRight && (
                     <button
